@@ -2,7 +2,7 @@
 
 # On Alpine the host is already musl, and rustc links musl binaries
 # statically by default.
-FROM rust:1.99.1-alpine@sha256:44819b27be4c97b0e4d7203bd2e02c4820f97700211b6a37fb4c246a2de59383 AS build
+FROM rust:1.100.0-alpine@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33 AS build
 WORKDIR /src
 
 # The dependencies build in a layer of their own, against a stub
