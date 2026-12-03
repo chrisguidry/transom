@@ -27,11 +27,13 @@ impl App {
     }
 
     /// Ends the account's session on the server, and has a screen ask
-    /// the server something with it.
+    /// the server something with it. The screen's client is taken before
+    /// the session ends, because the live feed can hear of the end first
+    /// and sign the account out, which drops the client from the snapshot.
     async fn ended_on_the_server(&mut self) {
+        let client = self.snapshot(|_| true).await.client.clone().unwrap();
         let token = kept(self)[0]["token"].as_str().unwrap().to_owned();
         self.pair.server.end_session(&token).await;
-        let client = self.snapshot(|_| true).await.client.clone().unwrap();
         client.devices("@bob").await.unwrap_err();
     }
 
