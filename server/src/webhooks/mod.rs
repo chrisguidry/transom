@@ -4,11 +4,13 @@
 //! `/.well-known/jwks.json` for receivers to verify with.
 
 mod delivery;
+#[cfg(test)]
+mod key_tests;
 pub(crate) mod signing;
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::Json;
 use axum::Router;
@@ -19,7 +21,6 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use redis::AsyncCommands;
 use serde_json::{Value, json};
-use tokio::sync::OnceCell;
 
 use crate::app::{App, Failure};
 pub(crate) use delivery::{deliver_due, enqueue};
@@ -35,68 +36,70 @@ const P384_KEY: &str = "signing-key-p384";
 const ED25519_KEY: &str = "signing-key";
 
 /// The keys of the JWKS: the P-384 key webhooks are signed with,
-/// generated the first time any server needs it and kept in Redis, so
-/// every server sharing that Redis signs with the same key, and the
+/// generated the first time any server needs it and kept in Redis, and the
 /// Ed25519 key, if Redis has one.
+///
+/// Redis is read each time a key is used, never remembered for the life of
+/// the process. A failover can lose a key that was just stored, and the
+/// next server to need one generates a different key. A server that kept
+/// the old one would sign with a key the JWKS no longer publishes, and
+/// receivers would reject its webhooks until it restarted. Only the parsed
+/// P-384 key is kept, under the stored text it came from, so a changed
+/// value is parsed again.
 pub(crate) struct Keys {
-    ed25519: OnceCell<Option<Arc<Ed25519Key>>>,
-    p384: OnceCell<Arc<P384Key>>,
+    parsed: Mutex<Option<(String, Arc<P384Key>)>>,
 }
 
 fn unreadable(reason: String) -> Failure {
     Failure::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, reason)
 }
 
-/// The PKCS #8 key kept at `name`, stored first from `generate` when
-/// Redis has none. SET NX makes the first server to store one win, so
-/// servers starting together agree on one key.
-async fn stored_key(app: &App, name: &str, generate: fn() -> Vec<u8>) -> Result<Vec<u8>, Failure> {
+/// The text of the key stored at `name`. When Redis has none, one is
+/// stored first from `generate`: SET NX makes the first server to store one
+/// win, so servers starting together agree on one key. The common case is
+/// one GET, with no key generated.
+async fn stored_text(app: &App, name: &str, generate: fn() -> Vec<u8>) -> Result<String, Failure> {
     let mut connection = app.store.connection().await?;
     let key = app.store.key(name);
+    let stored: Option<String> = connection.get(&key).await?;
+    if let Some(stored) = stored {
+        return Ok(stored);
+    }
     let _: bool = connection.set_nx(&key, STANDARD.encode(generate())).await?;
-    let stored: String = connection.get(&key).await?;
-    Ok(STANDARD.decode(stored).unwrap_or_default())
+    Ok(connection.get(&key).await?)
 }
 
 impl Keys {
     pub(crate) fn new() -> Self {
         Self {
-            ed25519: OnceCell::new(),
-            p384: OnceCell::new(),
+            parsed: Mutex::new(None),
         }
     }
 
-    /// The key webhooks are signed with.
+    /// The key webhooks are signed with: the one Redis holds right now.
     pub(crate) async fn signer(&self, app: &App) -> Result<Arc<P384Key>, Failure> {
-        let key = self
-            .p384
-            .get_or_try_init(|| async {
-                let pkcs8 = stored_key(app, P384_KEY, P384Key::generate).await?;
-                P384Key::from_pkcs8(&pkcs8)
-                    .map(Arc::new)
-                    .map_err(unreadable)
-            })
-            .await?;
-        Ok(key.clone())
+        let stored = stored_text(app, P384_KEY, P384Key::generate).await?;
+        let mut parsed = self.parsed.lock().unwrap();
+        if let Some((text, key)) = parsed.as_ref()
+            && *text == stored
+        {
+            return Ok(key.clone());
+        }
+        let pkcs8 = STANDARD.decode(&stored).unwrap_or_default();
+        let key = Arc::new(P384Key::from_pkcs8(&pkcs8).map_err(unreadable)?);
+        *parsed = Some((stored, key.clone()));
+        Ok(key)
     }
 
-    async fn ed25519(&self, app: &App) -> Result<Option<Arc<Ed25519Key>>, Failure> {
-        let key = self
-            .ed25519
-            .get_or_try_init(|| async {
-                let mut connection = app.store.connection().await?;
-                let stored: Option<String> = connection.get(app.store.key(ED25519_KEY)).await?;
-                stored
-                    .map(|stored| {
-                        let pkcs8 = STANDARD.decode(stored).unwrap_or_default();
-                        Ed25519Key::from_pkcs8(&pkcs8)
-                            .map(Arc::new)
-                            .map_err(unreadable)
-                    })
-                    .transpose()
+    async fn ed25519(&self, app: &App) -> Result<Option<Ed25519Key>, Failure> {
+        let mut connection = app.store.connection().await?;
+        let stored: Option<String> = connection.get(app.store.key(ED25519_KEY)).await?;
+        stored
+            .map(|stored| {
+                let pkcs8 = STANDARD.decode(stored).unwrap_or_default();
+                Ed25519Key::from_pkcs8(&pkcs8).map_err(unreadable)
             })
-            .await?;
-        Ok(key.clone())
+            .transpose()
     }
 
     /// The JWKs of the keys, the one webhooks are signed with first.

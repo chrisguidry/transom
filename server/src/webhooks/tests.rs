@@ -13,19 +13,19 @@ use serde_json::{Value, json};
 
 use super::signing::{base, content_digest};
 use crate::app::testing::{TestApp, request};
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     jiff::Timestamp::now().as_millisecond()
 }
 
 /// A server that records each POST it receives and answers with `status`.
-struct Receiver {
-    url: String,
-    received: Arc<Mutex<Vec<(HeaderMap, String)>>>,
+pub(super) struct Receiver {
+    pub(super) url: String,
+    pub(super) received: Arc<Mutex<Vec<(HeaderMap, String)>>>,
     status: Arc<Mutex<StatusCode>>,
 }
 
 impl Receiver {
-    async fn start() -> Self {
+    pub(super) async fn start() -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/hook", listener.local_addr().unwrap());
         let received = Arc::new(Mutex::new(Vec::new()));
@@ -55,7 +55,7 @@ impl Receiver {
     }
 }
 
-const JSON: (&str, &str) = ("content-type", "application/json");
+pub(super) const JSON: (&str, &str) = ("content-type", "application/json");
 
 async fn individual(app: &TestApp, name: &str) -> String {
     let token = app.issuer.token(&ulid::Ulid::generate().to_string());
@@ -73,7 +73,7 @@ async fn set_webhook(app: &TestApp, token: &str, name: &str, url: &str) -> Statu
 /// Checks a captured POST the way a receiver would: the digest matches the
 /// body, and the signature verifies over the components it names, with the
 /// key the JWKS publishes.
-async fn verify(app: &TestApp, url: &str, headers: &HeaderMap, body: &str) {
+pub(super) async fn verify(app: &TestApp, url: &str, headers: &HeaderMap, body: &str) {
     assert_eq!(
         headers["content-digest"].to_str().unwrap(),
         content_digest(body.as_bytes())
@@ -121,7 +121,7 @@ async fn verify(app: &TestApp, url: &str, headers: &HeaderMap, body: &str) {
 }
 
 /// The keys `app` publishes at `/.well-known/jwks.json`.
-async fn jwks(app: &TestApp) -> Vec<Value> {
+pub(super) async fn jwks(app: &TestApp) -> Vec<Value> {
     let (_, _, jwks) = request(app, "GET", "/.well-known/jwks.json", "", &[], "").await;
     let jwks: Value = serde_json::from_str(&jwks).unwrap();
     jwks["keys"].as_array().unwrap().clone()
@@ -206,7 +206,7 @@ async fn every_member_of_a_group_is_woken() {
 }
 
 /// Queues `body` for `url`, due at `due`, as an announcement does.
-async fn queue(app: &TestApp, url: &str, body: &str, due: i64) {
+pub(super) async fn queue(app: &TestApp, url: &str, body: &str, due: i64) {
     let mut pipe = redis::pipe();
     pipe.atomic();
     super::enqueue(&mut pipe, &app.app, url, body, due);
@@ -356,65 +356,6 @@ async fn webhooks_are_set_cleared_and_shown_only_to_who_manages_them() {
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    }
-}
-
-#[tokio::test]
-async fn every_server_on_one_redis_publishes_and_signs_with_the_same_keys() {
-    let app = TestApp::new().await;
-    let first = jwks(&app).await;
-    let other = crate::app::App::new(
-        crate::store::Store::new(
-            redis::Client::open(test_redis::url()).unwrap(),
-            app.app.store.key("").trim_end_matches(':').to_owned(),
-        ),
-        crate::signin::Issuers::of(vec![]),
-    );
-    assert_eq!(first, other.webhooks.jwks(&other).await.unwrap());
-    let signer = other.webhooks.signer(&other).await.unwrap();
-    assert_eq!(first[0]["kid"], signer.kid);
-}
-
-/// Stores `value` at `name` in `app`'s Redis.
-async fn store(app: &TestApp, name: &str, value: &str) {
-    let mut connection = app.app.store.connection().await.unwrap();
-    redis::cmd("SET")
-        .arg(app.app.store.key(name))
-        .arg(value)
-        .query_async::<()>(&mut connection)
-        .await
-        .unwrap();
-}
-
-#[tokio::test]
-async fn a_new_transom_publishes_only_its_p384_key() {
-    let app = TestApp::new().await;
-    let keys = jwks(&app).await;
-    let algorithms: Vec<&Value> = keys.iter().map(|key| &key["alg"]).collect();
-    assert_eq!(algorithms, [&json!("ES384")]);
-}
-
-/// RFC 9421's test-key-ed25519, from its appendix B.1.4, as transom keeps
-/// an Ed25519 key in Redis.
-const ED25519_KEY: &str = "MC4CAQAwBQYDK2VwBCIEIJ+DYvh6SEqVTm50DFtMDoQikTmiCqirVv9mWG9qfSnF";
-
-#[tokio::test]
-async fn an_ed25519_key_in_redis_is_published_after_the_p384_key() {
-    let app = TestApp::new().await;
-    store(&app, "signing-key", ED25519_KEY).await;
-    let keys = jwks(&app).await;
-    let algorithms: Vec<&Value> = keys.iter().map(|key| &key["alg"]).collect();
-    assert_eq!(algorithms, [&json!("ES384"), &json!("EdDSA")]);
-    assert_eq!(keys[1]["x"], "JrQLj5P_89iXES9-vFgrIy29clF9CC_oPPsw3c5D0bs");
-}
-
-#[tokio::test]
-async fn a_key_transom_cannot_read_is_an_error() {
-    for name in ["signing-key-p384", "signing-key"] {
-        let app = TestApp::new().await;
-        store(&app, name, "bm90IGEga2V5").await;
-        let (status, _, _) = request(&app, "GET", "/.well-known/jwks.json", "", &[], "").await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{name}");
     }
 }
 
