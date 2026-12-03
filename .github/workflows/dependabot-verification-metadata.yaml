@@ -83,13 +83,21 @@ jobs:
       # stay too, until someone writes the file from scratch. Without the
       # build cache, every task runs and resolves what it needs, rather
       # than reusing an output whose dependencies it never resolves.
+      #
+      # A version bump can fail a test, such as LicensesTest when it adds a
+      # library, and the fix for that belongs in a commit on top of this
+      # file. With --continue, Gradle runs every task the failure does not
+      # depend on and writes the file at the end of the build, so the
+      # steps below still commit it. The job still fails, and CI's Android
+      # job runs the tests again on every commit.
       - name: Write the verification metadata
         run: >-
           ./gradlew
           --write-verification-metadata sha256
-          --no-configuration-cache --no-build-cache
+          --no-configuration-cache --no-build-cache --continue
           check assembleDebug assembleDebugAndroidTest assembleRelease ktfmtFormat help
       - name: Find whether the file changed
+        if: ${{ !cancelled() }}
         id: diff
         run: |
           if git diff --quiet -- gradle/verification-metadata.xml; then
@@ -98,7 +106,7 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
             git diff --stat -- gradle/verification-metadata.xml
           fi
-      - if: steps.diff.outputs.changed == 'true'
+      - if: ${{ !cancelled() && steps.diff.outputs.changed == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: verification-metadata
@@ -121,7 +129,8 @@ jobs:
   commit:
     name: Commit the verification metadata
     needs: [regenerate]
-    if: needs.regenerate.outputs.changed == 'true'
+    # Runs when the job above failed but wrote the file.
+    if: ${{ !cancelled() && needs.regenerate.outputs.changed == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
