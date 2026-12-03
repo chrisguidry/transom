@@ -18,43 +18,84 @@ use axum::routing::get;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use redis::AsyncCommands;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
 use crate::app::{App, Failure};
 pub(crate) use delivery::{deliver_due, enqueue};
-use signing::Signer;
+use signing::{Ed25519Key, P384Key};
 
-/// The key webhooks are signed with, generated the first time any server
-/// needs it and kept in Redis, so every server sharing that Redis signs
-/// with the same key and receivers need only one.
+/// Where the Ed25519 key that signs webhooks is kept.
+const ED25519_KEY: &str = "signing-key";
+
+/// Where the P-384 key is kept. transom publishes it before it signs with
+/// it, so that receivers have fetched it by the time a signature names it.
+const P384_KEY: &str = "signing-key-p384";
+
+/// The keys of the JWKS, each generated the first time any server needs
+/// it and kept in Redis, so every server sharing that Redis publishes and
+/// signs with the same keys.
 pub(crate) struct Keys {
-    signer: OnceCell<Arc<Signer>>,
+    ed25519: OnceCell<Arc<Ed25519Key>>,
+    p384: OnceCell<Arc<P384Key>>,
+}
+
+fn unreadable(reason: String) -> Failure {
+    Failure::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, reason)
+}
+
+/// The PKCS #8 key kept at `name`, stored first from `generate` when
+/// Redis has none. SET NX makes the first server to store one win, so
+/// servers starting together agree on one key.
+async fn stored_key(app: &App, name: &str, generate: fn() -> Vec<u8>) -> Result<Vec<u8>, Failure> {
+    let mut connection = app.store.connection().await?;
+    let key = app.store.key(name);
+    let _: bool = connection.set_nx(&key, STANDARD.encode(generate())).await?;
+    let stored: String = connection.get(&key).await?;
+    Ok(STANDARD.decode(stored).unwrap_or_default())
 }
 
 impl Keys {
     pub(crate) fn new() -> Self {
         Self {
-            signer: OnceCell::new(),
+            ed25519: OnceCell::new(),
+            p384: OnceCell::new(),
         }
     }
 
-    pub(crate) async fn signer(&self, app: &App) -> Result<Arc<Signer>, Failure> {
-        let signer = self
-            .signer
+    /// The key webhooks are signed with.
+    pub(crate) async fn signer(&self, app: &App) -> Result<Arc<Ed25519Key>, Failure> {
+        let key = self
+            .ed25519
             .get_or_try_init(|| async {
-                let mut connection = app.store.connection().await?;
-                let key = app.store.key("signing-key");
-                let generated = STANDARD.encode(Signer::generate());
-                let _: bool = connection.set_nx(&key, &generated).await?;
-                let stored: String = connection.get(&key).await?;
-                let pkcs8 = STANDARD.decode(stored).unwrap_or_default();
-                Signer::from_pkcs8(&pkcs8).map(Arc::new).map_err(|reason| {
-                    Failure::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, reason)
-                })
+                let pkcs8 = stored_key(app, ED25519_KEY, Ed25519Key::generate).await?;
+                Ed25519Key::from_pkcs8(&pkcs8)
+                    .map(Arc::new)
+                    .map_err(unreadable)
             })
             .await?;
-        Ok(signer.clone())
+        Ok(key.clone())
+    }
+
+    async fn p384(&self, app: &App) -> Result<Arc<P384Key>, Failure> {
+        let key = self
+            .p384
+            .get_or_try_init(|| async {
+                let pkcs8 = stored_key(app, P384_KEY, P384Key::generate).await?;
+                P384Key::from_pkcs8(&pkcs8)
+                    .map(Arc::new)
+                    .map_err(unreadable)
+            })
+            .await?;
+        Ok(key.clone())
+    }
+
+    /// The JWKs of the keys, the one webhooks are signed with first.
+    pub(crate) async fn jwks(&self, app: &App) -> Result<Vec<Value>, Failure> {
+        Ok(vec![
+            self.signer(app).await?.jwk(),
+            self.p384(app).await?.jwk(),
+        ])
     }
 }
 
@@ -63,6 +104,5 @@ pub(crate) fn router() -> Router<Arc<App>> {
 }
 
 async fn jwks(State(app): State<Arc<App>>) -> Result<impl IntoResponse, Failure> {
-    let signer = app.webhooks.signer(&app).await?;
-    Ok(Json(json!({ "keys": [signer.jwk()] })))
+    Ok(Json(json!({ "keys": app.webhooks.jwks(&app).await? })))
 }
