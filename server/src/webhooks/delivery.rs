@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use super::signing::{Ed25519Key, Parameter, base, content_digest, parameters};
+use super::signing::{P384Key, Parameter, base, content_digest, parameters};
 use crate::app::{App, Failure};
 use crate::metrics::{Channel, Outcome};
 use crate::queue::Queue;
@@ -66,7 +66,7 @@ pub(crate) async fn signed_headers(
             ("created", Parameter::Integer(now)),
             ("expires", Parameter::Integer(now + SIGNATURE_LIFETIME)),
             ("keyid", Parameter::String(signer.kid.clone())),
-            ("alg", Parameter::String(Ed25519Key::ALGORITHM.to_owned())),
+            ("alg", Parameter::String(P384Key::ALGORITHM.to_owned())),
         ],
     );
     let components: Vec<(&str, &str)> = names.into_iter().zip(values).collect();

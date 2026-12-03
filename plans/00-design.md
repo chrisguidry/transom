@@ -209,11 +209,12 @@ agent session that asked, and that data comes back with the outcome, so
 the receiver knows where to route it. The recipient sees neither.
 
 Webhooks are signed with HTTP Message Signatures (RFC 9421), using an
-Ed25519 key that only transom holds. transom publishes the public key
-at a well-known URL, and a receiver fetches it to verify. The signature
-covers the body, the target URL, and the time, so a captured webhook
-cannot be replayed later or sent to another receiver. RFC 9421 is an
-IETF standard, so receivers can verify with existing libraries.
+ECDSA P-384 key (`ecdsa-p384-sha384`) that only transom holds. transom
+publishes the public key at a well-known URL, and a receiver fetches it
+to verify. The signature covers the body, the target URL, and the time,
+so a captured webhook cannot be replayed later or sent to another
+receiver. RFC 9421 is an IETF standard, so receivers can verify with
+existing libraries.
 
 The server also serves the web UI and the MCP endpoint, so a person runs
 one process.

@@ -115,8 +115,8 @@ identity as it stands.
 A webhook lets an agent stop instead of waiting. transom POSTs
 `{"event": "received", "exchange": {…}}` when a message reaches the
 identity, and `{"event": "ended", "exchange": {…}}` when one it sent
-ends, each signed with RFC 9421 by the key at
-`/.well-known/jwks.json`.
+ends, each signed with RFC 9421 (`ecdsa-p384-sha384`) by the P-384 key
+at `/.well-known/jwks.json`.
 
 ```sh
 token=${TRANSOM_TOKEN:-$(cat "$TRANSOM_TOKEN_FILE")}

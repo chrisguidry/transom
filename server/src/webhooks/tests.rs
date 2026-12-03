@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
+use aws_lc_rs::signature::{ECDSA_P384_SHA384_FIXED, UnparsedPublicKey};
 use axum::Router;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
@@ -100,18 +100,22 @@ async fn verify(app: &TestApp, url: &str, headers: &HeaderMap, body: &str) {
                 .unwrap(),
         )
         .unwrap();
-    assert!(parameters.ends_with(r#";alg="ed25519""#));
+    assert!(parameters.ends_with(r#";alg="ecdsa-p384-sha384""#));
     let jwks = jwks(app).await;
     let jwk = jwks
         .iter()
         .find(|jwk| parameters.contains(&format!("keyid=\"{}\"", jwk["kid"].as_str().unwrap())))
         .expect("the JWKS publishes the key the signature names");
-    assert_eq!(
-        (&jwk["kty"], &jwk["crv"]),
-        (&json!("OKP"), &json!("Ed25519"))
-    );
-    let public = URL_SAFE_NO_PAD.decode(jwk["x"].as_str().unwrap()).unwrap();
-    UnparsedPublicKey::new(&ED25519, public)
+    assert_eq!((&jwk["kty"], &jwk["crv"]), (&json!("EC"), &json!("P-384")));
+    let mut point = vec![4];
+    for coordinate in ["x", "y"] {
+        point.extend(
+            URL_SAFE_NO_PAD
+                .decode(jwk[coordinate].as_str().unwrap())
+                .unwrap(),
+        );
+    }
+    UnparsedPublicKey::new(&ECDSA_P384_SHA384_FIXED, point)
         .verify(base(&components, parameters).as_bytes(), &signature)
         .unwrap();
 }
@@ -383,12 +387,11 @@ async fn store(app: &TestApp, name: &str, value: &str) {
 }
 
 #[tokio::test]
-async fn a_new_transom_publishes_an_ed25519_key_and_a_p384_key() {
+async fn a_new_transom_publishes_only_its_p384_key() {
     let app = TestApp::new().await;
     let keys = jwks(&app).await;
     let algorithms: Vec<&Value> = keys.iter().map(|key| &key["alg"]).collect();
-    assert_eq!(algorithms, [&json!("EdDSA"), &json!("ES384")]);
-    assert_ne!(keys[0]["kid"], keys[1]["kid"]);
+    assert_eq!(algorithms, [&json!("ES384")]);
 }
 
 /// RFC 9421's test-key-ed25519, from its appendix B.1.4, as transom keeps
@@ -396,13 +399,13 @@ async fn a_new_transom_publishes_an_ed25519_key_and_a_p384_key() {
 const ED25519_KEY: &str = "MC4CAQAwBQYDK2VwBCIEIJ+DYvh6SEqVTm50DFtMDoQikTmiCqirVv9mWG9qfSnF";
 
 #[tokio::test]
-async fn the_ed25519_key_in_redis_still_signs() {
+async fn an_ed25519_key_in_redis_is_published_after_the_p384_key() {
     let app = TestApp::new().await;
     store(&app, "signing-key", ED25519_KEY).await;
     let keys = jwks(&app).await;
-    assert_eq!(keys[0]["x"], "JrQLj5P_89iXES9-vFgrIy29clF9CC_oPPsw3c5D0bs");
-    let signer = app.app.webhooks.signer(&app.app).await.unwrap();
-    assert_eq!(keys[0]["kid"], signer.kid);
+    let algorithms: Vec<&Value> = keys.iter().map(|key| &key["alg"]).collect();
+    assert_eq!(algorithms, [&json!("ES384"), &json!("EdDSA")]);
+    assert_eq!(keys[1]["x"], "JrQLj5P_89iXES9-vFgrIy29clF9CC_oPPsw3c5D0bs");
 }
 
 #[tokio::test]

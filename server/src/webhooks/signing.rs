@@ -1,6 +1,6 @@
-//! HTTP Message Signatures (RFC 9421) with Ed25519, the P-384 key transom
-//! publishes beside the Ed25519 one, and the content digest (RFC 9530) a
-//! signature covers so it covers the body too.
+//! HTTP Message Signatures (RFC 9421) with ECDSA P-384, the Ed25519 key
+//! transom publishes beside the P-384 one, and the content digest (RFC
+//! 9530) a signature covers so it covers the body too.
 
 use std::fmt::Write;
 
@@ -55,58 +55,46 @@ pub(crate) fn base(components: &[(&str, &str)], parameters: &str) -> String {
 /// The length of each of a P-384 public key's two coordinates.
 const P384_SIZE: usize = 48;
 
-/// An Ed25519 key that signs webhooks, and the JWK of its public half.
+/// An Ed25519 key that transom publishes but does not sign with, and the
+/// JWK of its public half.
 pub(crate) struct Ed25519Key {
     pair: Ed25519KeyPair,
-    pub(crate) kid: String,
 }
 
 impl Ed25519Key {
-    /// The algorithm this key signs with, as RFC 9421 names it.
-    pub(crate) const ALGORITHM: &str = "ed25519";
-
     pub(crate) fn from_pkcs8(pkcs8: &[u8]) -> Result<Self, String> {
         let pair = Ed25519KeyPair::from_pkcs8_maybe_unchecked(pkcs8)
             .map_err(|error| format!("the Ed25519 key is not an Ed25519 key: {error}"))?;
-        let x = URL_SAFE_NO_PAD.encode(pair.public_key().as_ref());
-        let kid = thumbprint(&format!(
-            "{{\"crv\":\"Ed25519\",\"kty\":\"OKP\",\"x\":\"{x}\"}}"
-        ));
-        Ok(Self { pair, kid })
-    }
-
-    /// A new key, as PKCS #8.
-    pub(crate) fn generate() -> Vec<u8> {
-        Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())
-            .expect("the system can generate a key")
-            .as_ref()
-            .to_vec()
-    }
-
-    pub(crate) fn sign(&self, base: &str) -> String {
-        STANDARD.encode(self.pair.sign(base.as_bytes()).as_ref())
+        Ok(Self { pair })
     }
 
     /// The public key as a JWK, named by its thumbprint.
     pub(crate) fn jwk(&self) -> Value {
+        let x = URL_SAFE_NO_PAD.encode(self.pair.public_key().as_ref());
+        let kid = thumbprint(&format!(
+            "{{\"crv\":\"Ed25519\",\"kty\":\"OKP\",\"x\":\"{x}\"}}"
+        ));
         json!({
             "kty": "OKP",
             "crv": "Ed25519",
-            "x": URL_SAFE_NO_PAD.encode(self.pair.public_key().as_ref()),
-            "kid": self.kid,
+            "x": x,
+            "kid": kid,
             "alg": "EdDSA",
             "use": "sig",
         })
     }
 }
 
-/// A P-384 key, and the JWK of its public half.
+/// A P-384 key that signs webhooks, and the JWK of its public half.
 pub(crate) struct P384Key {
     pair: EcdsaKeyPair,
     pub(crate) kid: String,
 }
 
 impl P384Key {
+    /// The algorithm this key signs with, as RFC 9421 names it.
+    pub(crate) const ALGORITHM: &str = "ecdsa-p384-sha384";
+
     pub(crate) fn from_pkcs8(pkcs8: &[u8]) -> Result<Self, String> {
         let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, pkcs8)
             .map_err(|error| format!("the P-384 key is not a P-384 key: {error}"))?;
@@ -123,6 +111,18 @@ impl P384Key {
             .expect("the system can generate a key")
             .as_ref()
             .to_vec()
+    }
+
+    /// Signs `base` as RFC 9421 section 3.3.5 writes an ecdsa-p384-sha384
+    /// signature: r and s, each 48 bytes, one after the other. The FIXED
+    /// algorithm makes that form; the ASN1 one would make DER, which
+    /// receivers refuse.
+    pub(crate) fn sign(&self, base: &str) -> String {
+        let signature = self
+            .pair
+            .sign(&SystemRandom::new(), base.as_bytes())
+            .expect("a P-384 key can sign");
+        STANDARD.encode(signature.as_ref())
     }
 
     /// The public key as a JWK, named by its thumbprint.
@@ -155,7 +155,7 @@ fn thumbprint(members: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use aws_lc_rs::signature::{ECDSA_P384_SHA384_FIXED, UnparsedPublicKey};
+    use aws_lc_rs::signature::{ECDSA_P384_SHA384_FIXED, ED25519, UnparsedPublicKey};
     use base64::Engine;
     use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 
@@ -192,7 +192,7 @@ mod tests {
     }
 
     #[test]
-    fn signs_rfc_9421s_ed25519_example_exactly() {
+    fn builds_rfc_9421s_ed25519_example_base_exactly() {
         let names = [
             "date",
             "@method",
@@ -218,15 +218,29 @@ mod tests {
         );
         let components: Vec<(&str, &str)> = names.into_iter().zip(values).collect();
         let base = base(&components, &parameters);
-        assert_eq!(
-            ed25519_key().sign(&base),
-            "wqcAqbmYJ2ji2glfAMaRy4gruYYnx2nEFN2HN6jrnDnQCK1u02Gb04v9EDgwUPiu4A0w6vuQv5lIp5WPpBKRCw=="
-        );
+        let public = URL_SAFE_NO_PAD
+            .decode(ed25519_key().jwk()["x"].as_str().unwrap())
+            .unwrap();
+        let signature = STANDARD.decode("wqcAqbmYJ2ji2glfAMaRy4gruYYnx2nEFN2HN6jrnDnQCK1u02Gb04v9EDgwUPiu4A0w6vuQv5lIp5WPpBKRCw==").unwrap();
+        UnparsedPublicKey::new(&ED25519, public)
+            .verify(base.as_bytes(), &signature)
+            .unwrap();
     }
 
     /// The signature base that these tests and wicket's
-    /// `TestP384Key_verifiesASignatureTransomMade` share.
+    /// `TestP384Key_verifiesASignatureTransomMade` share. That test checks
+    /// a signature [`signs_ecdsa_p384_sha384_as_r_and_s`] made.
     const P384_BASE: &str = "\"@method\": POST\n\"@signature-params\": (\"@method\");created=1618884473;keyid=\"test-key-p384\";alg=\"ecdsa-p384-sha384\"";
+
+    #[test]
+    fn signs_ecdsa_p384_sha384_as_r_and_s() {
+        let key = p384_key();
+        let signature = STANDARD.decode(key.sign(P384_BASE)).unwrap();
+        assert_eq!(signature.len(), 96, "r and s, 48 bytes each, not DER");
+        p384_public(&key)
+            .verify(P384_BASE.as_bytes(), &signature)
+            .unwrap();
+    }
 
     /// A signature that Go's `crypto/ecdsa` made over [`P384_BASE`] with
     /// [`P384_KEY`], written as r and s the way wicket's tests sign, so
@@ -263,7 +277,6 @@ mod tests {
     #[test]
     fn generates_keys_it_can_use() {
         assert!(P384Key::from_pkcs8(&P384Key::generate()).is_ok());
-        assert!(Ed25519Key::from_pkcs8(&Ed25519Key::generate()).is_ok());
         assert!(P384Key::from_pkcs8(b"not a key").is_err());
         assert!(P384Key::from_pkcs8(&STANDARD.decode(ED25519_KEY).unwrap()).is_err());
         assert!(Ed25519Key::from_pkcs8(b"not a key").is_err());
