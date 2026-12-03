@@ -85,26 +85,23 @@ async fn a_new_transom_publishes_only_its_p384_key() {
     assert_eq!(algorithms, [&json!("ES384")]);
 }
 
-/// RFC 9421's test-key-ed25519, from its appendix B.1.4, as transom keeps
-/// an Ed25519 key in Redis.
+/// An Ed25519 key, RFC 9421's test-key-ed25519 from its appendix B.1.4,
+/// stored where Redis may still hold one until it is deleted by hand.
 const ED25519_KEY: &str = "MC4CAQAwBQYDK2VwBCIEIJ+DYvh6SEqVTm50DFtMDoQikTmiCqirVv9mWG9qfSnF";
 
 #[tokio::test]
-async fn an_ed25519_key_in_redis_is_published_after_the_p384_key() {
+async fn an_ed25519_key_in_redis_is_not_published() {
     let app = TestApp::new().await;
     store(&app, "signing-key", ED25519_KEY).await;
     let keys = jwks(&app).await;
     let algorithms: Vec<&Value> = keys.iter().map(|key| &key["alg"]).collect();
-    assert_eq!(algorithms, [&json!("ES384"), &json!("EdDSA")]);
-    assert_eq!(keys[1]["x"], "JrQLj5P_89iXES9-vFgrIy29clF9CC_oPPsw3c5D0bs");
+    assert_eq!(algorithms, [&json!("ES384")]);
 }
 
 #[tokio::test]
 async fn a_key_transom_cannot_read_is_an_error() {
-    for name in ["signing-key-p384", "signing-key"] {
-        let app = TestApp::new().await;
-        store(&app, name, "bm90IGEga2V5").await;
-        let (status, _, _) = request(&app, "GET", "/.well-known/jwks.json", "", &[], "").await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{name}");
-    }
+    let app = TestApp::new().await;
+    store(&app, "signing-key-p384", "bm90IGEga2V5").await;
+    let (status, _, _) = request(&app, "GET", "/.well-known/jwks.json", "", &[], "").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
 }
