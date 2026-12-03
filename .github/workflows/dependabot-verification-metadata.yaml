@@ -1,0 +1,181 @@
+name: Dependabot verification metadata
+
+# Gradle checks every dependency against android/gradle/verification-
+# metadata.xml, and Dependabot does not update that file, so each of its
+# Gradle pull requests fails the Android checks until the file is written
+# again. This workflow writes it on GitHub's runners and commits it to the
+# pull request's branch.
+#
+# The first job runs Gradle, which runs code from the dependencies the pull
+# request updates, so it holds a read-only token and no secrets, and hands
+# the file to the second job as an artifact. Only the second job holds a
+# token that can write. Both run only for a push by Dependabot to a branch
+# of this repository.
+
+on:
+  pull_request:
+    paths: ["android/**"]
+
+permissions: {}
+
+# A push by Dependabot, such as a rebase, makes the earlier run's file
+# stale, so the newer run replaces it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  regenerate:
+    name: Write the verification metadata
+    # Dependabot's pull request, on a branch of this repository, after a
+    # push by Dependabot. zizmor flags github.actor because the last actor
+    # need not have written the branch's other commits, but the author and
+    # repository checks are what limit this job to Dependabot's branches.
+    # The actor check only skips the pushes of anyone else, whose commits
+    # Dependabot did not make and this job should not build on.
+    if: >- # zizmor: ignore[bot-conditions]
+      ${{ github.event.pull_request.user.login == 'dependabot[bot]'
+      && github.actor == 'dependabot[bot]'
+      && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      # The pull request's own commit, not the merge commit GitHub checks
+      # out by default, since the file belongs on the pull request's
+      # branch and must match what that branch resolves.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      # main's Gradle cache, read-only here as in android.yaml, so the run
+      # downloads from Maven Central and Google only what the pull request
+      # changed.
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      # check runs the tests, which run transom, test-issuer, and
+      # test-redis, so this job builds them as android.yaml does.
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      # The tasks and flags of the command in android/README.md, so every
+      # dependency CI resolves gets a checksum, including the ones only a
+      # task resolves as it runs, such as Robolectric's framework jar.
+      #
+      # The README's command deletes the file and starts from an empty
+      # Gradle home, because Gradle skips parent POMs and BOMs that are
+      # already in its cache (gradle/gradle#19228). With main's cache, this
+      # run keeps the file instead: Gradle adds to an existing file, so the
+      # entries for cached POMs stay, and the new versions, which no cache
+      # holds yet, are downloaded and recorded. The old versions' entries
+      # stay too, until someone writes the file from scratch. Without the
+      # build cache, every task runs and resolves what it needs, rather
+      # than reusing an output whose dependencies it never resolves.
+      - name: Write the verification metadata
+        run: >-
+          ./gradlew
+          --write-verification-metadata sha256
+          --no-configuration-cache --no-build-cache
+          check assembleDebug assembleDebugAndroidTest assembleRelease ktfmtFormat help
+      - name: Find whether the file changed
+        id: diff
+        run: |
+          if git diff --quiet -- gradle/verification-metadata.xml; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            git diff --stat -- gradle/verification-metadata.xml
+          fi
+      - if: steps.diff.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verification-metadata
+          path: android/gradle/verification-metadata.xml
+          if-no-files-found: error
+          retention-days: 7
+
+  # Commits the file to the pull request's branch as the transom-dependabot
+  # GitHub App. A push made with the workflow's own token starts the next
+  # pull_request runs only once a person approves them, and the checks of
+  # a workflow_dispatch run do not count toward main's required check, so
+  # CI on the new commit needs a push by the App. This job runs nothing
+  # from the pull request: it reads the one file the job above uploaded
+  # and writes it through the API, which signs the commit.
+  #
+  # "[dependabot skip]" in the message lets Dependabot rebase the pull
+  # request over this commit, rather than stopping at a commit it did not
+  # make. Its rebase is a push by Dependabot, which runs the job above
+  # again. The App's own push is not, so it never starts this workflow.
+  commit:
+    name: Commit the verification metadata
+    needs: [regenerate]
+    if: needs.regenerate.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verification-metadata
+          path: ${{ runner.temp }}/metadata
+      # The artifact must hold exactly the one file, as XML whose root is
+      # Gradle's verification-metadata element, or nothing is committed.
+      - name: Check the artifact
+        working-directory: ${{ runner.temp }}/metadata
+        run: |
+          files=$(find . -mindepth 1 -printf '%P\n')
+          if [ "$files" != verification-metadata.xml ]; then
+            echo "::error::The artifact holds $files, not verification-metadata.xml alone"
+            exit 1
+          fi
+          python3 -I -c '
+          import sys, xml.etree.ElementTree as ET
+          root = ET.parse("verification-metadata.xml").getroot()
+          if root.tag != "{https://schema.gradle.org/dependency-verification}verification-metadata":
+              sys.exit(f"::error::The root element is {root.tag}")
+          '
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: token
+        with:
+          # The transom-dependabot App's client ID, which is not a secret.
+          client-id: Iv23li4gRE1t76V9r7Qe
+          private-key: ${{ secrets.DEPENDABOT_APP_PRIVATE_KEY }}
+          permission-contents: write
+      # One commit whose parent is the commit the job above read, with the
+      # file as its only change. The ref moves only by fast-forward from
+      # that commit, so a push by Dependabot in the meantime wins, and its
+      # own run writes the file again.
+      - name: Commit the file to the pull request's branch
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          FILE: ${{ runner.temp }}/metadata/verification-metadata.xml
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          blob=$(base64 -w0 "$FILE" | jq -Rn '{content: input, encoding: "base64"}' \
+            | gh api "$repo/git/blobs" --input - --jq .sha)
+          tree=$(gh api "$repo/git/commits/$HEAD_SHA" --jq .tree.sha)
+          tree=$(jq -n --arg base "$tree" --arg blob "$blob" '{
+              base_tree: $base,
+              tree: [{path: "android/gradle/verification-metadata.xml",
+                      mode: "100644", type: "blob", sha: $blob}]
+            }' | gh api "$repo/git/trees" --input - --jq .sha)
+          commit=$(jq -n --arg tree "$tree" --arg parent "$HEAD_SHA" '{
+              message: "Write the Gradle verification metadata\n\n[dependabot skip]",
+              tree: $tree,
+              parents: [$parent]
+            }' | gh api "$repo/git/commits" --input - --jq .sha)
+          gh api -X PATCH "$repo/git/refs/heads/$BRANCH" -f sha="$commit" -F force=false

@@ -167,6 +167,11 @@ GRADLE_USER_HOME=$(mktemp -d) ./gradlew --no-daemon \
 Then read the diff: each new checksum should belong to the version that
 changed.
 
+On a Dependabot pull request, the Dependabot verification metadata
+workflow writes the file on GitHub's runner from main's Gradle cache,
+keeping the existing entries rather than starting empty, and commits it
+to the pull request's branch as the transom-dependabot GitHub App.
+
 Robolectric runs offline, from the framework jar that
 `robolectric-android-all` names in the catalog.  When Robolectric
 changes, that version changes with it: it is the one Robolectric's
