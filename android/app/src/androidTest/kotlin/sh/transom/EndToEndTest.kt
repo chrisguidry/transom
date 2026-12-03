@@ -77,8 +77,14 @@ class EndToEndTest {
      * Firebase project. A build with one would otherwise choose Google Play services, and the test
      * would then wait on FCM and transom.sh's wake-up gateway rather than on the servers
      * `end-to-end.sh` runs.
+     *
+     * A tap from UI Automator is a touch down and a touch up, and on a busy emulator the up can
+     * arrive more than the default 400 milliseconds after the down. Chrome then takes the tap on
+     * the issuer's link as a long press and opens the link's menu rather than following it, so the
+     * test raises the long-press timeout to [LONG_PRESS_MS].
      */
     private fun prepare() {
+        shell("settings put secure long_press_timeout $LONG_PRESS_MS")
         closeErrorDialogs()
         shell("cmd statusbar collapse")
         Preferences(context).delivery = Delivery.Connection
@@ -253,6 +259,9 @@ class EndToEndTest {
         const val HOST = "transom.sh"
 
         const val WAIT_MS = 30_000L
+
+        /** How long a touch must stay down before Android takes it as a long press. */
+        const val LONG_PRESS_MS = 3_000
 
         /** How long the shade has to show what the test looks for before it opens again. */
         const val SHADE_MS = 5_000L
