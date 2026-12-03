@@ -100,18 +100,27 @@ async fn verify(app: &TestApp, url: &str, headers: &HeaderMap, body: &str) {
                 .unwrap(),
         )
         .unwrap();
-    let (_, _, jwks) = request(app, "GET", "/.well-known/jwks.json", "", &[], "").await;
-    let jwks: Value = serde_json::from_str(&jwks).unwrap();
-    assert!(parameters.contains(&format!(
-        "keyid=\"{}\"",
-        jwks["keys"][0]["kid"].as_str().unwrap()
-    )));
-    let public = URL_SAFE_NO_PAD
-        .decode(jwks["keys"][0]["x"].as_str().unwrap())
-        .unwrap();
+    assert!(parameters.ends_with(r#";alg="ed25519""#));
+    let jwks = jwks(app).await;
+    let jwk = jwks
+        .iter()
+        .find(|jwk| parameters.contains(&format!("keyid=\"{}\"", jwk["kid"].as_str().unwrap())))
+        .expect("the JWKS publishes the key the signature names");
+    assert_eq!(
+        (&jwk["kty"], &jwk["crv"]),
+        (&json!("OKP"), &json!("Ed25519"))
+    );
+    let public = URL_SAFE_NO_PAD.decode(jwk["x"].as_str().unwrap()).unwrap();
     UnparsedPublicKey::new(&ED25519, public)
         .verify(base(&components, parameters).as_bytes(), &signature)
         .unwrap();
+}
+
+/// The keys `app` publishes at `/.well-known/jwks.json`.
+async fn jwks(app: &TestApp) -> Vec<Value> {
+    let (_, _, jwks) = request(app, "GET", "/.well-known/jwks.json", "", &[], "").await;
+    let jwks: Value = serde_json::from_str(&jwks).unwrap();
+    jwks["keys"].as_array().unwrap().clone()
 }
 
 #[tokio::test]
@@ -347,9 +356,9 @@ async fn webhooks_are_set_cleared_and_shown_only_to_who_manages_them() {
 }
 
 #[tokio::test]
-async fn every_server_on_one_redis_signs_with_one_key() {
+async fn every_server_on_one_redis_publishes_and_signs_with_the_same_keys() {
     let app = TestApp::new().await;
-    let (_, _, first) = request(&app, "GET", "/.well-known/jwks.json", "", &[], "").await;
+    let first = jwks(&app).await;
     let other = crate::app::App::new(
         crate::store::Store::new(
             redis::Client::open(test_redis::url()).unwrap(),
@@ -357,23 +366,53 @@ async fn every_server_on_one_redis_signs_with_one_key() {
         ),
         crate::signin::Issuers::of(vec![]),
     );
+    assert_eq!(first, other.webhooks.jwks(&other).await.unwrap());
     let signer = other.webhooks.signer(&other).await.unwrap();
-    let first: Value = serde_json::from_str(&first).unwrap();
-    assert_eq!(first["keys"][0]["kid"], signer.kid);
+    assert_eq!(first[0]["kid"], signer.kid);
 }
 
-#[tokio::test]
-async fn a_signing_key_transom_cannot_read_is_an_error() {
-    let app = TestApp::new().await;
+/// Stores `value` at `name` in `app`'s Redis.
+async fn store(app: &TestApp, name: &str, value: &str) {
     let mut connection = app.app.store.connection().await.unwrap();
     redis::cmd("SET")
-        .arg(app.app.store.key("signing-key"))
-        .arg("bm90IGEga2V5")
+        .arg(app.app.store.key(name))
+        .arg(value)
         .query_async::<()>(&mut connection)
         .await
         .unwrap();
-    let (status, _, _) = request(&app, "GET", "/.well-known/jwks.json", "", &[], "").await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn a_new_transom_publishes_an_ed25519_key_and_a_p384_key() {
+    let app = TestApp::new().await;
+    let keys = jwks(&app).await;
+    let algorithms: Vec<&Value> = keys.iter().map(|key| &key["alg"]).collect();
+    assert_eq!(algorithms, [&json!("EdDSA"), &json!("ES384")]);
+    assert_ne!(keys[0]["kid"], keys[1]["kid"]);
+}
+
+/// RFC 9421's test-key-ed25519, from its appendix B.1.4, as transom keeps
+/// an Ed25519 key in Redis.
+const ED25519_KEY: &str = "MC4CAQAwBQYDK2VwBCIEIJ+DYvh6SEqVTm50DFtMDoQikTmiCqirVv9mWG9qfSnF";
+
+#[tokio::test]
+async fn the_ed25519_key_in_redis_still_signs() {
+    let app = TestApp::new().await;
+    store(&app, "signing-key", ED25519_KEY).await;
+    let keys = jwks(&app).await;
+    assert_eq!(keys[0]["x"], "JrQLj5P_89iXES9-vFgrIy29clF9CC_oPPsw3c5D0bs");
+    let signer = app.app.webhooks.signer(&app.app).await.unwrap();
+    assert_eq!(keys[0]["kid"], signer.kid);
+}
+
+#[tokio::test]
+async fn a_key_transom_cannot_read_is_an_error() {
+    for name in ["signing-key-p384", "signing-key"] {
+        let app = TestApp::new().await;
+        store(&app, name, "bm90IGEga2V5").await;
+        let (status, _, _) = request(&app, "GET", "/.well-known/jwks.json", "", &[], "").await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{name}");
+    }
 }
 
 #[tokio::test]
