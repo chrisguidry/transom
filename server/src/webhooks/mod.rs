@@ -24,23 +24,16 @@ use serde_json::{Value, json};
 
 use crate::app::{App, Failure};
 pub(crate) use delivery::{deliver_due, enqueue};
-use signing::{Ed25519Key, P384Key};
+use signing::P384Key;
 
 /// Where the P-384 key that signs webhooks is kept.
 const P384_KEY: &str = "signing-key-p384";
 
-/// Where an Ed25519 key that transom publishes but does not sign with is
-/// kept. transom never generates one. While servers sharing a Redis run
-/// two versions, some of them may still sign with this key, and receivers
-/// must find it in the JWKS whichever server they fetch it from.
-const ED25519_KEY: &str = "signing-key";
-
-/// The keys of the JWKS: the P-384 key webhooks are signed with,
-/// generated the first time any server needs it and kept in Redis, and the
-/// Ed25519 key, if Redis has one.
+/// The key of the JWKS: the P-384 key webhooks are signed with, generated
+/// the first time any server needs it and kept in Redis.
 ///
-/// Redis is read each time a key is used, never remembered for the life of
-/// the process. A failover can lose a key that was just stored, and the
+/// Redis is read each time the key is used, never remembered for the life
+/// of the process. A failover can lose a key that was just stored, and the
 /// next server to need one generates a different key. A server that kept
 /// the old one would sign with a key the JWKS no longer publishes, and
 /// receivers would reject its webhooks until it restarted. Only the parsed
@@ -91,22 +84,9 @@ impl Keys {
         Ok(key)
     }
 
-    async fn ed25519(&self, app: &App) -> Result<Option<Ed25519Key>, Failure> {
-        let mut connection = app.store.connection().await?;
-        let stored: Option<String> = connection.get(app.store.key(ED25519_KEY)).await?;
-        stored
-            .map(|stored| {
-                let pkcs8 = STANDARD.decode(stored).unwrap_or_default();
-                Ed25519Key::from_pkcs8(&pkcs8).map_err(unreadable)
-            })
-            .transpose()
-    }
-
-    /// The JWKs of the keys, the one webhooks are signed with first.
+    /// The JWKs to publish: only the key webhooks are signed with.
     pub(crate) async fn jwks(&self, app: &App) -> Result<Vec<Value>, Failure> {
-        let mut keys = vec![self.signer(app).await?.jwk()];
-        keys.extend(self.ed25519(app).await?.map(|key| key.jwk()));
-        Ok(keys)
+        Ok(vec![self.signer(app).await?.jwk()])
     }
 }
 

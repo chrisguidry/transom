@@ -1,14 +1,11 @@
-//! HTTP Message Signatures (RFC 9421) with ECDSA P-384, the Ed25519 key
-//! transom publishes beside the P-384 one, and the content digest (RFC
-//! 9530) a signature covers so it covers the body too.
+//! HTTP Message Signatures (RFC 9421) with ECDSA P-384, and the content
+//! digest (RFC 9530) a signature covers so it covers the body too.
 
 use std::fmt::Write;
 
 use aws_lc_rs::digest::{SHA256, digest};
 use aws_lc_rs::rand::SystemRandom;
-use aws_lc_rs::signature::{
-    ECDSA_P384_SHA384_FIXED_SIGNING, EcdsaKeyPair, Ed25519KeyPair, KeyPair,
-};
+use aws_lc_rs::signature::{ECDSA_P384_SHA384_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
@@ -54,36 +51,6 @@ pub(crate) fn base(components: &[(&str, &str)], parameters: &str) -> String {
 
 /// The length of each of a P-384 public key's two coordinates.
 const P384_SIZE: usize = 48;
-
-/// An Ed25519 key that transom publishes but does not sign with, and the
-/// JWK of its public half.
-pub(crate) struct Ed25519Key {
-    pair: Ed25519KeyPair,
-}
-
-impl Ed25519Key {
-    pub(crate) fn from_pkcs8(pkcs8: &[u8]) -> Result<Self, String> {
-        let pair = Ed25519KeyPair::from_pkcs8_maybe_unchecked(pkcs8)
-            .map_err(|error| format!("the Ed25519 key is not an Ed25519 key: {error}"))?;
-        Ok(Self { pair })
-    }
-
-    /// The public key as a JWK, named by its thumbprint.
-    pub(crate) fn jwk(&self) -> Value {
-        let x = URL_SAFE_NO_PAD.encode(self.pair.public_key().as_ref());
-        let kid = thumbprint(&format!(
-            "{{\"crv\":\"Ed25519\",\"kty\":\"OKP\",\"x\":\"{x}\"}}"
-        ));
-        json!({
-            "kty": "OKP",
-            "crv": "Ed25519",
-            "x": x,
-            "kid": kid,
-            "alg": "EdDSA",
-            "use": "sig",
-        })
-    }
-}
 
 /// A P-384 key that signs webhooks, and the JWK of its public half.
 pub(crate) struct P384Key {
@@ -155,23 +122,16 @@ fn thumbprint(members: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use aws_lc_rs::signature::{ECDSA_P384_SHA384_FIXED, ED25519, UnparsedPublicKey};
+    use aws_lc_rs::signature::{ECDSA_P384_SHA384_FIXED, UnparsedPublicKey};
     use base64::Engine;
     use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 
-    use super::{Ed25519Key, P384Key, Parameter, base, content_digest, parameters};
-
-    /// RFC 9421's test-key-ed25519, from its appendix B.1.4.
-    const ED25519_KEY: &str = "MC4CAQAwBQYDK2VwBCIEIJ+DYvh6SEqVTm50DFtMDoQikTmiCqirVv9mWG9qfSnF";
+    use super::{P384Key, Parameter, base, content_digest, parameters};
 
     /// A P-384 key made for these tests. RFC 9421 has no P-384 test key,
     /// and wicket's tests verify with this same key, so a signature made
     /// here can be checked there.
     const P384_KEY: &str = "MIG2AgEAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBBDCLu2fapUSddkg178jFWdmu94WhIqw/wwZr/H06x97FU5smqAXTWebQB+/GFzXvbDGhZANiAAQ4mFi8FYxYJhD1OSy9zwxgccGfL8gqi4Y5PNYfeeN5Drwe3WGcsFMMyZfh6RWhjsL+Vhy1fRlCFH58Pe5Is7H6NuK46Wr4C2BP8+T7LqV4/YAqAYTqcRcDy8LSCPgxQEA=";
-
-    fn ed25519_key() -> Ed25519Key {
-        Ed25519Key::from_pkcs8(&STANDARD.decode(ED25519_KEY).unwrap()).unwrap()
-    }
 
     fn p384_key() -> P384Key {
         P384Key::from_pkcs8(&STANDARD.decode(P384_KEY).unwrap()).unwrap()
@@ -191,8 +151,17 @@ mod tests {
         UnparsedPublicKey::new(&ECDSA_P384_SHA384_FIXED, point)
     }
 
+    /// The signature base of RFC 9421's appendix B.2.6.
+    const RFC_9421_BASE: &str = "\"date\": Tue, 20 Apr 2021 02:07:55 GMT
+\"@method\": POST
+\"@path\": /foo
+\"@authority\": example.com
+\"content-type\": application/json
+\"content-length\": 18
+\"@signature-params\": (\"date\" \"@method\" \"@path\" \"@authority\" \"content-type\" \"content-length\");created=1618884473;keyid=\"test-key-ed25519\"";
+
     #[test]
-    fn builds_rfc_9421s_ed25519_example_base_exactly() {
+    fn builds_rfc_9421s_example_base_exactly() {
         let names = [
             "date",
             "@method",
@@ -218,13 +187,7 @@ mod tests {
         );
         let components: Vec<(&str, &str)> = names.into_iter().zip(values).collect();
         let base = base(&components, &parameters);
-        let public = URL_SAFE_NO_PAD
-            .decode(ed25519_key().jwk()["x"].as_str().unwrap())
-            .unwrap();
-        let signature = STANDARD.decode("wqcAqbmYJ2ji2glfAMaRy4gruYYnx2nEFN2HN6jrnDnQCK1u02Gb04v9EDgwUPiu4A0w6vuQv5lIp5WPpBKRCw==").unwrap();
-        UnparsedPublicKey::new(&ED25519, public)
-            .verify(base.as_bytes(), &signature)
-            .unwrap();
+        assert_eq!(base, RFC_9421_BASE);
     }
 
     /// The signature base that these tests and wicket's
@@ -254,23 +217,10 @@ mod tests {
     }
 
     #[test]
-    fn names_each_key_by_its_thumbprint() {
-        let cases = [
-            (
-                p384_key().jwk(),
-                "iGh-NwHXxiQlDIOhDOEmVvCmdjn7Ydg1neCWZ8U5684",
-            ),
-            (
-                ed25519_key().jwk(),
-                "poqkLGiymh_W0uP6PZFw-dvez3QJT5SolqXBCW38r0U",
-            ),
-        ];
-        for (jwk, kid) in cases {
-            assert_eq!(jwk["kid"], kid, "{jwk}");
-        }
+    fn names_the_key_by_its_thumbprint() {
         assert_eq!(
-            ed25519_key().jwk()["x"],
-            "JrQLj5P_89iXES9-vFgrIy29clF9CC_oPPsw3c5D0bs"
+            p384_key().jwk()["kid"],
+            "iGh-NwHXxiQlDIOhDOEmVvCmdjn7Ydg1neCWZ8U5684"
         );
     }
 
@@ -278,8 +228,6 @@ mod tests {
     fn generates_keys_it_can_use() {
         assert!(P384Key::from_pkcs8(&P384Key::generate()).is_ok());
         assert!(P384Key::from_pkcs8(b"not a key").is_err());
-        assert!(P384Key::from_pkcs8(&STANDARD.decode(ED25519_KEY).unwrap()).is_err());
-        assert!(Ed25519Key::from_pkcs8(b"not a key").is_err());
     }
 
     #[test]
