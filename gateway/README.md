@@ -110,9 +110,8 @@ The first apply needs a person, run from this directory:
    Firebase's terms, and delete it. Without that, the apply fails with
    `Firebase Tos Not Accepted`.
 3. Export the state bucket's credentials, `AWS_ACCESS_KEY_ID` and
-   `AWS_SECRET_ACCESS_KEY`, from the 1Password item "transom Terraform
-   state (Linode Object Storage)", and `LINODE_TOKEN` from "transom
-   Linode token", as `site/` does through a gitignored `.envrc.private`.
+   `AWS_SECRET_ACCESS_KEY`, and a `LINODE_TOKEN`. `site/` reads them from
+   a gitignored `.envrc.private`.
 4. `terraform init`, then `terraform apply`. Project ids are unique
    across Google Cloud; if `transom-wake` is taken, choose another with
    `-var project_id=...` and keep it in a `terraform.tfvars`.

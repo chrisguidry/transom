@@ -5,10 +5,10 @@
 # Run Terraform from this directory, signed in to Google as a person
 # (README.md). The state lives in the Linode bucket
 # transom-terraform-state, beside site/'s, and it holds the gateway's
-# service account key. .envrc.private, which is gitignored, exports
-# AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY from the 1Password item
-# "transom Terraform state (Linode Object Storage)", and LINODE_TOKEN
-# from "transom Linode token" for the records domain.tf writes.
+# service account key. Export AWS_ACCESS_KEY_ID and
+# AWS_SECRET_ACCESS_KEY, the state bucket's access key, and
+# LINODE_TOKEN for the records domain.tf writes, from a gitignored
+# .envrc.private or wherever you keep secrets.
 terraform {
   required_version = ">= 1.10"
 

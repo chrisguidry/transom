@@ -2,10 +2,10 @@
 # Linode's name servers, so this zone is what answers.
 #
 # Run Terraform from this directory. The state lives in the Linode
-# bucket transom-terraform-state. .envrc.private, which is gitignored,
-# exports LINODE_TOKEN from the 1Password item "transom Linode token"
-# and AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY from "transom
-# Terraform state (Linode Object Storage)". The github provider reads
+# bucket transom-terraform-state. Export LINODE_TOKEN, and
+# AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY for the state bucket, from
+# a gitignored .envrc.private or wherever you keep secrets. The github
+# provider reads
 # GITHUB_TOKEN, such as `GITHUB_TOKEN=$(gh auth token)`.
 terraform {
   required_version = ">= 1.10"
