@@ -26,6 +26,7 @@ val LIBRARIES =
             "https://github.com/commonmark/commonmark-java/blob/main/LICENSE.txt",
         ),
         Library("AutoValue annotations", listOf("com.google.auto.value"), APACHE, APACHE_URL),
+        Library("Checker Framework qualifiers", listOf("org.checkerframework"), MIT, MIT_URL),
         Library("Dagger", listOf("com.google.dagger"), APACHE, APACHE_URL),
         Library("Error Prone annotations", listOf("com.google.errorprone"), APACHE, APACHE_URL),
         Library(
@@ -42,7 +43,7 @@ val LIBRARIES =
             "Android Software Development Kit License",
             "https://developer.android.com/studio/terms",
         ),
-        Library("Guava's ListenableFuture", listOf("com.google.guava"), APACHE, APACHE_URL),
+        Library("Guava", listOf("com.google.guava"), APACHE, APACHE_URL),
         Library(
             "Jakarta Dependency Injection",
             listOf("jakarta.inject", "javax.inject"),
@@ -51,6 +52,7 @@ val LIBRARIES =
         ),
         Library("JetBrains Java Annotations", listOf("org.jetbrains"), APACHE, APACHE_URL),
         Library("JSpecify", listOf("org.jspecify"), APACHE, APACHE_URL),
+        Library("JSR 305 annotations", listOf("com.google.code.findbugs"), APACHE, APACHE_URL),
         Library("Kotlin", listOf("org.jetbrains.kotlin"), APACHE, APACHE_URL),
         Library(
             "kotlinx.coroutines and kotlinx.serialization",
@@ -69,3 +71,5 @@ val LIBRARIES =
 
 private const val APACHE = "Apache License 2.0"
 private const val APACHE_URL = "https://www.apache.org/licenses/LICENSE-2.0"
+private const val MIT = "MIT License"
+private const val MIT_URL = "https://opensource.org/licenses/MIT"
