@@ -16,12 +16,11 @@ curl -sS -w ' %{http_code}\n' https://transom.example.com/healthz
 
 ## The log
 
-transom logs to stderr: one line for each request, with its path,
-status, caller, and the reason for a failure, and one for each webhook
-and push it delivers. It never logs a query, a header, a body, or a push
-endpoint. `RUST_LOG=debug` adds the health checks.
-
-A request's line names the caller by its issuer and subject:
+transom logs one line to stderr for each request and one for each
+webhook and push it delivers. A request's line has the path, the
+status, the caller's issuer and subject, and the reason for a failure.
+transom never logs a query, a header, a body, or a push endpoint.
+`RUST_LOG=debug` adds the health checks.
 
 ```
 INFO request{method=PUT path=/exchanges/01M90T2CN8PMBK22752YS3TPKG/reply route=/exchanges/{id}/reply issuer="https://auth.example.com/application/o/transom/" subject="u-1"}: transom::logs: answered status=200 ms=10
@@ -31,14 +30,14 @@ INFO request{method=PUT path=/exchanges/01M90T2CN8PMBK22752YS3TPKG/reply route=/
 
 Set `metrics_listen`, such as `TRANSOM_METRICS_LISTEN=0.0.0.0:9090`, and
 transom serves [Prometheus](https://prometheus.io/) metrics at
-`/metrics` on that address. Without it, nothing serves them. The address
-is a listener of its own, so the port that people reach never serves the
-metrics. Keep it out of any `Service` or proxy that the public reaches.
+`/metrics` on that address. Without it, transom serves no metrics. The
+port that people reach never serves them. Keep the metrics address out
+of any `Service` or proxy that the public reaches.
 
-Each server counts what it did itself, so sum a counter across servers.
-The queue gauges are read from Redis at each scrape, so every server
-reports the same values, and a query takes their `max`. While Redis is
-down, the queue gauges are left out of the response.
+Each server counts only what it did, so sum a counter across servers.
+transom reads the queue gauges from Redis at each scrape, so every
+server reports the same values. Take their `max` in a query. While
+Redis is down, the response leaves out the queue gauges.
 
 [`metrics.md`](metrics.md) lists every series, its labels, and the
 values of each label.

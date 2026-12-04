@@ -6,36 +6,36 @@ description: "Tell a person something through transom that needs no answer: a fi
 # Send a notification
 
 A notification is a message with no choices and no prompt. It reaches
-the recipient's phone and browsers, and they can still reply if they
-want to. A message needs a `summary`, a `body`, or both.
+the recipient's phone and browsers, and the recipient can still reply.
+A message needs a `summary`, a `body`, or both.
 
 ## Calling transom
 
-If transom's MCP tools are loaded, use them. Their names are `notify`,
-`ask`, `check`, `reply`, `withdraw`, `inbox`, and `mark_read`, under the
-name the server was added with, such as `mcp__transom__notify`.
+If transom's MCP tools are loaded, use them: `notify`, `ask`, `check`,
+`reply`, `withdraw`, `inbox`, and `mark_read`, under the name the
+server was added with, such as `mcp__transom__notify`.
 
-Otherwise, call the HTTP API with curl. The skills read two variables,
-which are their own convention rather than settings transom reads:
-`TRANSOM_URL`, the server's base URL, such as
-`https://transom.example.com`, and a bearer token in `TRANSOM_TOKEN` or
-in the file that `TRANSOM_TOKEN_FILE` names. Read the file on every
-call, because a projected token rotates, and start every command with
-the token line, because each shell starts without it. If neither is
-set, ask the person where transom is and how to sign in; the
-become-a-sender skill covers tokens.
+Otherwise, call the HTTP API with curl. These skills use two variables
+of their own, and transom does not read them. `TRANSOM_URL` is the
+server's base URL, such as `https://transom.example.com`. The bearer
+token is in `TRANSOM_TOKEN` or in the file that `TRANSOM_TOKEN_FILE`
+names. Start every command with the token line, because each shell
+starts without it. The line reads the file on every call, because a
+projected token rotates. If neither variable is set, ask the person
+where transom is and how to sign in. The
+[`become-a-sender`](../become-a-sender/SKILL.md) skill covers tokens.
 
 ```sh
 token=${TRANSOM_TOKEN:-$(cat "$TRANSOM_TOKEN_FILE")}
 curl -sS --fail-with-body -H "Authorization: Bearer $token" "$TRANSOM_URL/@chris" -d "Backup finished in 4m"
 ```
 
-A recipient is a name with its `@`: `@chris`, or a group such as
-`@household`, whose every member receives the message. The answer is
-`201` with the exchange: its `id`, its `url`, and its `state`.
+A recipient is a name with its `@`, such as `@chris`. A group such as
+`@household` sends the message to every member. transom answers `201`
+with the exchange's `id`, `url`, and `state`.
 
-A message from you to your own identity notifies no one: transom does
-not push a message to its sender. If the MCP tools signed in as the
+transom does not push a message to its sender, so a message to your
+own identity notifies no one. When the MCP tools signed in as the
 person you are writing to, send with curl and your own token.
 
 ## Choose the urgency
@@ -54,10 +54,10 @@ messages are `low` or `normal`.
 
 ## Say what kind of news it is
 
-The `disposition` says what kind of news the message is. The recipient
-sees it as a badge on your picture, in the inbox and on the
-notification, and scans a list of messages by it. It is separate from
-the urgency, which only decides how the message is delivered.
+The `disposition` shows as a badge on your identity's picture, in the
+inbox and on the notification. The recipient scans a list of messages
+by it. It does not change how transom delivers the message, which only
+the urgency decides.
 
 | Disposition | Badge | Use it for |
 |---|---|---|
@@ -66,8 +66,8 @@ the urgency, which only decides how the message is delivered.
 | `question` | Blue, `?` | Something needs an answer. A message with choices or a prompt is one already. |
 | `informational` | None | Anything else: finished work, a status, a record. The default. |
 
-Leave it out for ordinary news, and never put an emoji in the summary
-to say the same thing. Set `problem` only when something is wrong, not
+Leave out `disposition` for ordinary news. Never put an emoji in the
+summary to show the kind of news. Set `problem` only when something is wrong, not
 for work that finished with a note. Set `resolved` only for the end of
 a problem, not for any success.
 
@@ -110,31 +110,31 @@ curl -sS --fail-with-body -H "Authorization: Bearer $token" \
   "$TRANSOM_URL/@chris" -d "Wrote 412 GB to the NAS in 4m 12s."
 ```
 
-Use JSON when a value has non-ASCII text or a newline, or when the body
-could read as a form, such as `summary=…&ttl=…`: transom reads a form
-body whose names are all message fields as those fields.
+Use JSON when a value has non-ASCII text or a newline. Use it also
+when the body could read as a form, such as `summary=…&ttl=…`. transom
+reads a form body whose names are all message fields as those fields.
 
-- `summary` is the one line the notification shows. Say what happened,
-  plainly.
+- `summary` is the one line the notification shows. Say plainly what
+  happened.
 - `body` is Markdown.
-- `link` is a list. Each is a URL, or an object with `href`, `rel`, and
-  a `title` that labels the link's button, such as "View run". Only
-  `http` and `https` URLs are accepted.
+- `link` is a list. Each item is a URL, or an object with `href`,
+  `rel`, and a `title` that labels the link's button, such as "View
+  run". transom accepts only `http` and `https` URLs.
 - `ttl` is how long the message stays open: seconds, or a duration such
   as `90m`, `1h`, or `2d`. Once it passes, the exchange ends `expired`.
-- `metadata` is a map of strings that comes back to you with the
-  exchange and is never shown to the recipient.
+- `metadata` is a map of strings. It comes back to you with the
+  exchange, and the recipient never sees it.
 
 ## Replace an earlier message with a key
 
 A `key` names what the message is about, such as an alert's
 fingerprint or a job's name. A new message from you to the same
-recipient with the same key replaces the earlier one while it is open:
-the earlier exchange ends `replaced`, the new one names it in
-`replaces`, and the recipient's devices show one notification for the
-key. Send a resolution at `low` so it updates quietly, with the
-disposition `resolved` so its badge turns from the problem's to the
-check mark.
+recipient with the same key replaces the earlier one while it is open.
+The earlier exchange ends `replaced`, and the new one names it in
+`replaces`. The recipient's devices show one notification for the key.
+
+Send a resolution at `low`, so it updates quietly, and with the
+disposition `resolved`, so its badge turns to the check mark.
 
 ```sh
 token=${TRANSOM_TOKEN:-$(cat "$TRANSOM_TOKEN_FILE")}
@@ -150,16 +150,16 @@ curl -sS --fail-with-body -H "Authorization: Bearer $token" \
 ```
 
 With MCP, pass `"key": "disk-full-nas"` and `"disposition": "problem"`
-or `"resolved"` to `notify` in the same way.
+or `"resolved"` to `notify`.
 
 ## Attach images
 
-A message carries up to 10 PNG, JPEG, GIF, or WebP images, at most
-5 MiB each and 20 MiB in all. The body shows one inline by naming it,
-as `![the graph](disk.png)`, and the first one shows in the expanded
-notification.
+A message can have up to 10 PNG, JPEG, GIF, or WebP images, at most
+5 MiB each and 20 MiB in all. The body shows an image inline when it
+names the image, as `![the graph](disk.png)`. The expanded
+notification shows the first image.
 
-With curl, send a multipart form; each file part is an attachment,
+With curl, send a multipart form. Each file part is an attachment,
 named by its file name:
 
 ```sh
@@ -183,13 +183,13 @@ notify {
 
 ## If it does not arrive
 
-The exchange's `state` says where it stands:
+Read the exchange's `state`:
 
 - `open`: delivered.
 - `pending`: you have not sent to this recipient before, and transom is
-  asking them to allow you. The become-a-sender skill covers consent.
+  asking them to allow you. The `become-a-sender` skill covers consent.
 - `declined`: the recipient declined you as a sender.
 
-A `404` means no one holds that name. A `400` says which field is
+A `404` means no one has that name. A `400` says which field is
 wrong. A `401` means the token is missing, expired, or from an issuer
-transom does not trust.
+that transom does not trust.

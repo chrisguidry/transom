@@ -5,15 +5,15 @@ description: "Add a transom server to claude.ai as a custom connector, so Claude
 
 # Connect transom to claude.ai
 
-[claude.ai](https://claude.com/)'s custom connectors sign a person in to
+A [claude.ai](https://claude.com/) custom connector signs you in to
 transom's [MCP](https://modelcontextprotocol.io/) server through the
-issuer that transom's browser sign-in uses. The connector then acts as
-the person who signs in, under the same identity as their browser.
+issuer of transom's browser sign-in. The connector then acts as you,
+under the same identity as your browser.
 
-transom answers an MCP request without a token with a `401`. Its
-`WWW-Authenticate` header names transom's OAuth protected resource
-metadata, at `/.well-known/oauth-protected-resource/mcp`, and that
-document names every issuer with a `client_id`.
+The connector finds the issuer on its own. transom answers an MCP
+request without a token with a `401`, and its `WWW-Authenticate` header
+points to `/.well-known/oauth-protected-resource/mcp`. That document
+names every issuer that has a `client_id`.
 
 1. At the issuer, allow transom's client to redirect to
    `https://claude.ai/api/mcp/auth_callback` and
@@ -22,13 +22,14 @@ document names every issuer with a `client_id`.
 2. Set transom's `public_url`, for example
    `TRANSOM_PUBLIC_URL=https://transom.example.com`, and give the issuer
    its `client_id` and `client_secret`. The issuer issues the
-   connector's access tokens to that client, so its `audience` must
-   equal the `client_id`.
+   connector's access tokens to that client, so the issuer's `audience`
+   must equal the `client_id`.
 3. In claude.ai, add a custom connector with the URL
    `https://transom.example.com/mcp`. Under its advanced settings, enter
-   the same client ID and client secret. Issuers such as
+   the same client ID and client secret. The connector cannot register
+   a client of its own, because issuers such as
    [Authentik](https://goauthentik.io/) do not offer dynamic client
-   registration, so the connector cannot register a client of its own.
+   registration.
 
 Check that transom names the issuer:
 
@@ -36,4 +37,4 @@ Check that transom names the issuer:
 curl -sS https://transom.example.com/.well-known/oauth-protected-resource/mcp
 ```
 
-The `install` skill covers the rest of an issuer's settings.
+The [`install`](../install/SKILL.md) skill has the rest of an issuer's settings.

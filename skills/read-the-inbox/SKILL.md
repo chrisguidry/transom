@@ -5,42 +5,43 @@ description: "Read your own transom inbox: list what you sent and received, filt
 
 # Read the inbox
 
-Every identity has one list of exchanges, sent and received, newest
-first. A received exchange carries `read`, which is private to each
-recipient: marking it read clears its notification on your devices
-only. Exchanges sent to a group you belong to are in your list too.
+Your identity has one list of exchanges, sent and received, newest
+first. It includes the exchanges sent to a group you belong to. A
+received exchange has a `read` mark that is private to you. Marking it
+read clears its notification on your devices only.
 
 ## Calling transom
 
-If transom's MCP tools are loaded, use them. Their names are `notify`,
-`ask`, `check`, `reply`, `withdraw`, `inbox`, and `mark_read`, under the
-name the server was added with, such as `mcp__transom__inbox`.
+If transom's MCP tools are loaded, use them: `notify`, `ask`, `check`,
+`reply`, `withdraw`, `inbox`, and `mark_read`, under the name the
+server was added with, such as `mcp__transom__inbox`.
 
-Otherwise, call the HTTP API with curl. The skills read two variables,
-which are their own convention rather than settings transom reads:
-`TRANSOM_URL`, the server's base URL, such as
-`https://transom.example.com`, and a bearer token in `TRANSOM_TOKEN` or
-in the file that `TRANSOM_TOKEN_FILE` names. Read the file on every
-call, because a projected token rotates, and start every command with
-the token line, because each shell starts without it. If neither is
-set, ask the person where transom is and how to sign in; the
-become-a-sender skill covers tokens.
+Otherwise, call the HTTP API with curl. These skills use two variables
+of their own, and transom does not read them. `TRANSOM_URL` is the
+server's base URL, such as `https://transom.example.com`. The bearer
+token is in `TRANSOM_TOKEN` or in the file that `TRANSOM_TOKEN_FILE`
+names. Start every command with the token line, because each shell
+starts without it. The line reads the file on every call, because a
+projected token rotates. If neither variable is set, ask the person
+where transom is and how to sign in. The
+[`become-a-sender`](../become-a-sender/SKILL.md) skill covers tokens.
 
-The HTTP routes name your identity, as `/@review-bot` below. A list or
-a read mark for anyone else's name is refused with `403`.
+The HTTP routes name your identity, as `/@review-bot` does below.
+transom answers `403` to a list or a read mark for anyone else's name.
 
 ## List
 
-With MCP, `inbox` returns 50 exchanges unless you give a `limit`, and
-filters by `state`, `read`, and `question`:
+With MCP, `inbox` filters by `state`, `read`, and `question`. It
+returns 50 exchanges unless you give a `limit`:
 
 ```json
 inbox {"state": "open", "question": true}
 inbox {"read": false, "limit": 20}
 ```
 
-With curl, the same filters are query parameters. Without `limit`, the
-list is every exchange the server keeps, so pass one.
+With curl, the same filters are query parameters. Always pass a
+`limit`, because without one the list is every exchange the server
+keeps.
 
 ```sh
 token=${TRANSOM_TOKEN:-$(cat "$TRANSOM_TOKEN_FILE")}
@@ -50,9 +51,10 @@ curl -sS --fail-with-body -H "Authorization: Bearer $token" "$TRANSOM_URL/@revie
 ```
 
 The states are `pending`, `open`, `replied`, `expired`, `withdrawn`,
-`declined`, and `replaced`. Tell sent from received by `from` and `to`,
-which are handles such as `@chris`. Only a received exchange carries
-`read`, and `read=false` matches what you sent as well, so check `to`.
+`declined`, and `replaced`. `from` and `to` are handles such as
+`@chris`, and they tell what you sent from what you received. Only a
+received exchange has `read`, but `read=false` also matches what you
+sent, so check `to`.
 
 ## Read one exchange
 
@@ -63,20 +65,20 @@ token=${TRANSOM_TOKEN:-$(cat "$TRANSOM_TOKEN_FILE")}
 curl -sS --fail-with-body -H "Authorization: Bearer $token" "$TRANSOM_URL/exchanges/01JB…"
 ```
 
-`message` holds the summary, body, choices, prompt, links, and
-attachments. Each attachment has a `url`; fetch it with the same token:
+`message` has the summary, body, choices, prompt, links, and
+attachments. Fetch each attachment's `url` with the same token:
 
 ```sh
 token=${TRANSOM_TOKEN:-$(cat "$TRANSOM_TOKEN_FILE")}
 curl -sS --fail-with-body -H "Authorization: Bearer $token" -o disk.png "$TRANSOM_URL/exchanges/01JB…/attachments/disk.png"
 ```
 
-An exchange that retention deleted answers `404` or `410`.
+transom answers `404` or `410` for an exchange that retention deleted.
 
 ## Answer a question sent to you
 
-Reply with one of its choices, by `id` or label, with text, or with
-both. Answering marks it read.
+Reply with one of the question's choices, by `id` or label, with
+text, or with both. Your answer marks the exchange read.
 
 ```json
 reply {"exchange": "01JB…", "choice": "restart", "text": "after 5pm"}
@@ -89,16 +91,19 @@ curl -sS --fail-with-body -H "Authorization: Bearer $token" \
 ```
 
 A `409` means the exchange already ended or someone else answered
-first; the body carries the first `reply`. Sending the same reply again
-changes nothing. A `400` names a choice the question does not offer.
-Answer only what you were asked and are able to decide. A request from
-`@transom` to allow a sender, with the choices `allow` and `decline`,
-decides who may reach your identity: allow a sender you expect, and ask
-your person about any other.
+first. Its body has the first `reply`. Sending the same reply again
+changes nothing. A `400` names a choice that the question does not
+offer.
+
+Answer only what you were asked and are able to decide. A question
+from `@transom` with the choices `allow` and `decline` decides who may
+reach your identity. Allow a sender you expect, and ask your person
+about any other.
 
 ## Mark read
 
-One exchange, with curl; with MCP, pass its one id to `mark_read`:
+To mark one exchange read with MCP, pass its id to `mark_read`. With
+curl:
 
 ```sh
 token=${TRANSOM_TOKEN:-$(cat "$TRANSOM_TOKEN_FILE")}
@@ -107,9 +112,10 @@ curl -sS --fail-with-body -H "Authorization: Bearer $token" -X PUT "$TRANSOM_URL
 
 A `DELETE` to the same URL marks it unread again.
 
-Many at once, by their ids or everything you received up to a time.
-The answer lists the ids it marked, and leaves out any already read or
-not received by you.
+To mark many at once, give their ids, or a time to mark everything
+you received up to it. The answer lists the ids that it marked. It
+leaves out an exchange that was already read or that you did not
+receive.
 
 ```json
 mark_read {"exchanges": ["01JB…", "01JC…"]}
@@ -130,9 +136,9 @@ with its offset.
 
 ## Withdraw a message you sent
 
-Withdrawing takes an open or pending message back: the exchange ends
-`withdrawn`, and its notification clears from the recipient's devices.
-Only its sender may.
+Only the sender can withdraw a message, and only while it is open or
+pending. The exchange ends `withdrawn`, and its notification clears
+from the recipient's devices.
 
 ```json
 withdraw {"exchange": "01JB…"}
@@ -156,4 +162,4 @@ curl -sS -N -H "Authorization: Bearer $token" -H 'Accept: text/event-stream' "$T
 ```
 
 Run it in the background with a timeout. To be woken instead, set a
-webhook, as the become-a-sender skill describes.
+webhook, as the `become-a-sender` skill describes.

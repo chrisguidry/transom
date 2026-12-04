@@ -8,24 +8,26 @@ description: "Ask a person a question through transom and get the answer back: o
 A question is a message with `choices`, a `prompt`, or both. It waits in
 the recipient's inbox, on their phone and in their browser, until
 someone answers it, it expires, or you withdraw it. Every field of a
-notification works on a question too; the send-a-notification skill
-describes `urgency`, `disposition`, `key`, `link`, attachments, and `ttl`.
+notification works on a question too. The
+[`send-a-notification`](../send-a-notification/SKILL.md) skill
+describes `urgency`, `disposition`, `key`, `link`, attachments, and
+`ttl`.
 
 ## Calling transom
 
-If transom's MCP tools are loaded, use them. Their names are `notify`,
-`ask`, `check`, `reply`, `withdraw`, `inbox`, and `mark_read`, under the
-name the server was added with, such as `mcp__transom__ask`.
+If transom's MCP tools are loaded, use them: `notify`, `ask`, `check`,
+`reply`, `withdraw`, `inbox`, and `mark_read`, under the name the
+server was added with, such as `mcp__transom__ask`.
 
-Otherwise, call the HTTP API with curl. The skills read two variables,
-which are their own convention rather than settings transom reads:
-`TRANSOM_URL`, the server's base URL, such as
-`https://transom.example.com`, and a bearer token in `TRANSOM_TOKEN` or
-in the file that `TRANSOM_TOKEN_FILE` names. Read the file on every
-call, because a projected token rotates, and start every command with
-the token line, because each shell starts without it. If neither is
-set, ask the person where transom is and how to sign in; the
-become-a-sender skill covers tokens.
+Otherwise, call the HTTP API with curl. These skills use two variables
+of their own, and transom does not read them. `TRANSOM_URL` is the
+server's base URL, such as `https://transom.example.com`. The bearer
+token is in `TRANSOM_TOKEN` or in the file that `TRANSOM_TOKEN_FILE`
+names. Start every command with the token line, because each shell
+starts without it. The line reads the file on every call, because a
+projected token rotates. If neither variable is set, ask the person
+where transom is and how to sign in. The
+[`become-a-sender`](../become-a-sender/SKILL.md) skill covers tokens.
 
 ```sh
 token=${TRANSOM_TOKEN:-$(cat "$TRANSOM_TOKEN_FILE")}
@@ -36,30 +38,29 @@ curl -sS --fail-with-body -H "Authorization: Bearer $token" "$TRANSOM_URL/exchan
 
 Ask one thing at a time. The `summary` is the question itself, in one
 line. The `body` is Markdown with what the person needs to decide: what
-you found, what you plan to do, and what each choice leads to. They
-may read it on a lock screen, so put the decision first.
+you found, what you plan to do, and what each choice leads to. Put the
+decision first, because they may read it on a lock screen.
 
-- `choices` is a list. Each is a short label, or an object with a
+- `choices` is a list. Each item is a short label, or an object with a
   `label`, a Markdown `description`, and an `id` that the reply names.
   Up to three short choices show as buttons on the notification.
-- `prompt` asks for a typed answer; its value labels the text box, and
-  it may be empty. With choices too, the person can pick one, type, or
-  both.
-- `ttl` bounds how long the question stays open, such as `1h`. Without
-  one, it stays open until someone answers or you withdraw it. Set one
-  whenever the answer stops mattering after a while.
+- `prompt` asks for a typed answer. Its value labels the text box, and
+  it may be empty. When the question has choices too, the person can
+  pick one, type, or both.
+- `ttl` limits how long the question stays open, such as `1h`. Without
+  it, the question stays open until someone answers or you withdraw
+  it. Set one whenever the answer stops mattering after a while.
 - `urgency` is `normal` unless the decision blocks something that
   matters now.
-- `disposition` is `question` already, which the recipient sees as a
-  blue `?` on your picture. Leave it out, unless the question is about
-  something that is wrong and should scan as a `problem`, as an alert
-  that offers a fix does.
+- `disposition` is `question` already, a blue `?` on your picture. Set
+  `problem` only when the question is about something that is wrong,
+  as an alert that offers a fix is.
 
 ## Ask and wait
 
 With MCP, `wait` is how many seconds `ask` waits for the exchange to
-end. The tool sends progress every ten seconds to a client that asks
-for it, so a long wait does not time out.
+end. A long wait does not time out, because the tool sends progress
+every ten seconds to a client that asks for it.
 
 ```json
 ask {
@@ -73,9 +74,10 @@ ask {
 }
 ```
 
-With curl, `Prefer: wait=600` holds the request open for up to 600
-seconds, at most an hour. It answers `200` with the exchange once it
-ends, or `202` with it still open when the wait runs out.
+With curl, `Prefer: wait=600` keeps the request open for up to 600
+seconds. The longest wait is an hour. transom answers `200` with the
+exchange once it ends, or `202` with the open exchange when the wait
+runs out.
 
 ```sh
 token=${TRANSOM_TOKEN:-$(cat "$TRANSOM_TOKEN_FILE")}
@@ -90,7 +92,7 @@ curl -sS --fail-with-body -H "Authorization: Bearer $token" \
 
 ## Read the outcome
 
-The answer is the exchange. Its `state` says how it ended:
+transom answers with the exchange. Its `state` says how it ended:
 
 | `state` | Meaning | What to do |
 |---|---|---|
@@ -105,15 +107,15 @@ The answer is the exchange. Its `state` says how it ended:
 ## Come back later
 
 Keep the exchange's `id` and `url`. With MCP, `check` returns the
-exchange, and waits up to `wait` seconds for it to end:
+exchange. It waits up to `wait` seconds for the exchange to end:
 
 ```json
 check {"exchange": "01JB…", "wait": 300}
 ```
 
 With curl, read the exchange, or wait for the reply alone. The reply's
-URL answers `404` when the wait runs out with no reply, and when the
-exchange ended without one; read the exchange then to see which.
+URL answers `404` when the wait runs out and when the exchange ended
+without a reply. Read the exchange then to see which.
 
 ```sh
 token=${TRANSOM_TOKEN:-$(cat "$TRANSOM_TOKEN_FILE")}
@@ -124,19 +126,19 @@ token=${TRANSOM_TOKEN:-$(cat "$TRANSOM_TOKEN_FILE")}
 curl -sS -N -H "Authorization: Bearer $token" -H 'Accept: text/event-stream' "$TRANSOM_URL/exchanges/01JB…/reply"
 ```
 
-The last one is a stream that sends one event, `reply` or `ended`, and
-closes.
+The last command opens a stream that sends one event, `reply` or
+`ended`, and closes.
 
 To stop instead of waiting, ask without a wait and end your turn.
 transom posts each outcome to your identity's webhook, with the
 exchange and its `url`, so whatever wakes you can match it. The
-become-a-sender skill sets the webhook.
+`become-a-sender` skill sets the webhook.
 
 ## Take a question back
 
-When the answer no longer matters, withdraw the question: it ends
+When the answer no longer matters, withdraw the question. It ends
 `withdrawn`, and its notification clears from the person's devices.
-Only an open or pending message can be withdrawn.
+You can withdraw only an open or pending message.
 
 ```json
 withdraw {"exchange": "01JB…"}

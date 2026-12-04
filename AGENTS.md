@@ -16,11 +16,12 @@ docker buildx bake transom --load     # the server's image
 claude plugin validate .              # the plugin manifests
 ```
 
-The Rust toolchain is the one that `rust-toolchain.toml` pins. The
-Android app builds with Gradle from `android/`, and
+`rust-toolchain.toml` pins the Rust toolchain. The Android app builds
+with [Gradle](https://gradle.org/) from `android/`, and
 [`android/README.md`](android/README.md) has its commands. The desktop
-app needs the development files of GTK 4 and libadwaita, which
-[`desktop/README.md`](desktop/README.md) lists.
+app needs the development files of [GTK](https://www.gtk.org/) 4 and
+[libadwaita](https://gnome.pages.gitlab.gnome.org/libadwaita/), and
+[`desktop/README.md`](desktop/README.md) lists them.
 
 ## Layout
 
@@ -39,44 +40,46 @@ app needs the development files of GTK 4 and libadwaita, which
 
 ## Conventions
 
-- **Real dependencies in tests.** The tests run against a real Redis,
-  which they start themselves with Docker, so a machine needs only a
-  Docker daemon that the `docker` command reaches. Each test process
-  starts one container from the image that `test-redis/src/lib.rs`
-  pins, on a port that Docker chooses, and its tests share that Redis,
-  each under a key prefix of its own. The container is removed when the
-  process exits, however it exits, so any number of checkouts and
-  worktrees can run the tests at once. Set `TRANSOM_TEST_REDIS_URL` to
-  use a Redis of your own. The Android app's tests and
-  `android/end-to-end.sh` get their Redis the same way, from the
-  `test-redis` binary, which keeps that Redis until its standard input
-  closes.
+- **Real dependencies in tests.** The tests run against a real
+  [Redis](https://redis.io/) that they start with
+  [Docker](https://www.docker.com/), so a machine needs only a Docker
+  daemon that the `docker` command reaches. Each test process starts
+  one container from the image that `test-redis/src/lib.rs` pins, on a
+  port that Docker chooses. Its tests share that Redis, each under its
+  own key prefix. The container is removed when the process exits,
+  however it exits, so any number of checkouts and worktrees can run
+  the tests at once. Set `TRANSOM_TEST_REDIS_URL` to use your own
+  Redis.
+- **The Android tests use the same Redis.** The Android app's tests
+  and `android/end-to-end.sh` get their Redis from the `test-redis`
+  binary, which keeps that Redis until its standard input closes.
 - **Every line is covered.** The coverage gate fails below 100% line
   coverage, except the desktop app's GTK code. `.pre-commit-config.yaml`
-  and `.github/workflows/rust.yaml` name the same excluded files, so a
-  change to one is a change to the other.
-- **No file over 500 lines.** `loq` enforces it.
+  and `.github/workflows/rust.yaml` name the same excluded files, so
+  change both together.
+- **No file over 500 lines.** [`loq`](https://github.com/jakekaplan/loq)
+  enforces it.
 - **The clients keep parity.** A screen that the web UI, the Android
   app, and the desktop app should all have lands in all three in the
   same commit. The Android and desktop palette tests read
-  `server/src/web/static/transom.css`, so the apps' colors change in
-  the same commit as the stylesheet's.
+  `server/src/web/static/transom.css`, so change the apps' colors in
+  the same commit as the stylesheet.
 - **Sessions.** The apps follow the contract for a session that has
   ended, which [plan 27](plans/completed/27-sessions.md) records.
 
 ## How work lands
 
-Changes reach `main` in two ways. The repository's admins push to `main`
-directly, and other changes, Dependabot's included, arrive as pull
+Changes reach `main` in two ways. The repository's admins push to
+`main` directly. Other changes, Dependabot's included, arrive as pull
 requests that merge with a squash once the `All checks passed` job
-succeeds. `main` keeps a linear history. The rules are set in the
-`chrisguidry/.github` repository, where transom is in the `checks` tier.
+succeeds. `main` keeps a linear history. The `chrisguidry/.github`
+repository sets these rules, and transom is in its `checks` tier.
 
 Every push to `main` that touches the server, the gateway, the Android
-app, or the desktop app releases all four together, under one tag: the
-run's UTC time and short commit, such as `20261204111454-ddc63de`. A push
-that touches none of them, such as one to the plans or the site,
-releases nothing. [Plan 23](plans/completed/23-one-release.md) is the
+app, or the desktop app releases all four together, under one tag. The
+tag is the run's UTC time and short commit, such as
+`20261204111454-ddc63de`. A push that touches none of them, such as one
+to the plans or the site, releases nothing. [Plan 23](plans/completed/23-one-release.md) is the
 design, and `.github/workflows/ci.yaml` runs it.
 
 Plans are in `plans/`. Read `plans/README.md` before you add, build, or close one.
