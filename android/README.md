@@ -170,7 +170,9 @@ changed.
 On a Dependabot pull request, the Dependabot verification metadata
 workflow writes the file on GitHub's runner from main's Gradle cache,
 keeping the existing entries rather than starting empty, and commits it
-to the pull request's branch as the transom-dependabot GitHub App.
+to the pull request's branch as the transom-dependabot GitHub App. It
+runs after each push to the branch by Dependabot or by the repository's
+owner, so a rebase from the pull request's page also writes the file.
 
 Robolectric runs offline, from the framework jar that
 `robolectric-android-all` names in the catalog.  When Robolectric

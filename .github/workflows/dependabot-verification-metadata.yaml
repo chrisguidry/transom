@@ -9,8 +9,8 @@ name: Dependabot verification metadata
 # The first job runs Gradle, which runs code from the dependencies the pull
 # request updates, so it holds a read-only token and no secrets, and hands
 # the file to the second job as an artifact. Only the second job holds a
-# token that can write. Both run only for a push by Dependabot to a branch
-# of this repository.
+# token that can write. Both run only for a push by Dependabot or by the
+# repository's owner to Dependabot's branch in this repository.
 
 on:
   pull_request:
@@ -18,7 +18,7 @@ on:
 
 permissions: {}
 
-# A push by Dependabot, such as a rebase, makes the earlier run's file
+# A push to the branch, such as a rebase, makes the earlier run's file
 # stale, so the newer run replaces it.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
@@ -28,14 +28,16 @@ jobs:
   regenerate:
     name: Write the verification metadata
     # Dependabot's pull request, on a branch of this repository, after a
-    # push by Dependabot. zizmor flags github.actor because the last actor
-    # need not have written the branch's other commits, but the author and
-    # repository checks are what limit this job to Dependabot's branches.
-    # The actor check only skips the pushes of anyone else, whose commits
-    # Dependabot did not make and this job should not build on.
+    # push by Dependabot or by the repository's owner, such as a rebase
+    # from the pull request's page. zizmor flags github.actor because the
+    # last actor need not have written the branch's other commits, but the
+    # author and repository checks are what limit this job to Dependabot's
+    # branches. The actor check only skips the pushes of anyone else,
+    # including the App's commit below, whose commits this job should not
+    # build on.
     if: >- # zizmor: ignore[bot-conditions]
       ${{ github.event.pull_request.user.login == 'dependabot[bot]'
-      && github.actor == 'dependabot[bot]'
+      && (github.actor == 'dependabot[bot]' || github.actor == github.repository_owner)
       && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -125,7 +127,8 @@ jobs:
   # "[dependabot skip]" in the message lets Dependabot rebase the pull
   # request over this commit, rather than stopping at a commit it did not
   # make. Its rebase is a push by Dependabot, which runs the job above
-  # again. The App's own push is not, so it never starts this workflow.
+  # again. The App's own push is by neither Dependabot nor the owner, so
+  # it never starts the job above.
   commit:
     name: Commit the verification metadata
     needs: [regenerate]
@@ -164,7 +167,7 @@ jobs:
           permission-contents: write
       # One commit whose parent is the commit the job above read, with the
       # file as its only change. The ref moves only by fast-forward from
-      # that commit, so a push by Dependabot in the meantime wins, and its
+      # that commit, so a push to the branch in the meantime wins, and its
       # own run writes the file again.
       - name: Commit the file to the pull request's branch
         env:
