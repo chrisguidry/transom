@@ -289,11 +289,25 @@ jobs:
       # A full release, and the repository's latest, so Obtainium offers
       # its APK. gh creates it as a draft, uploads the files, and only
       # then publishes it, which creates the tag.
+      #
+      # The notes open with GitHub's list of the pull requests merged since
+      # the previous release, which says what changed, and follow with the
+      # files and how to verify them. A commit pushed to main without a
+      # pull request is not listed, but the list's compare link covers it.
       - name: Publish the release
         run: |
           apk="transom-$TAG.apk"
           deb="transom-desktop_${TAG}_amd64.deb"
+          previous=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+            -f tag_name="$TAG" \
+            -f target_commitish="$GITHUB_SHA" \
+            -f previous_tag_name="$previous" \
+            --jq .body > "$RUNNER_TEMP/notes.md"
           {
+            echo
+            echo "## Downloads"
+            echo
             echo "Built from $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA, with the server's image \`ghcr.io/$GITHUB_REPOSITORY:$TAG\` and the gateway's \`ghcr.io/$GITHUB_REPOSITORY-gateway:$TAG\`."
             echo
             echo "\`$apk\` is the Android app, signed with the certificate whose SHA-256 fingerprint is"
@@ -308,7 +322,7 @@ jobs:
             echo "    gh attestation verify $deb --repo $GITHUB_REPOSITORY"
             echo "    sha256sum --check SHA256SUMS"
             echo "    apksigner verify --print-certs $apk"
-          } > "$RUNNER_TEMP/notes.md"
+          } >> "$RUNNER_TEMP/notes.md"
           gh release create "$TAG" \
             "$RUNNER_TEMP/dist/$apk" "$RUNNER_TEMP/dist/$deb" "$RUNNER_TEMP/dist/SHA256SUMS" \
             --repo "$GITHUB_REPOSITORY" \
