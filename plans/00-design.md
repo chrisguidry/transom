@@ -26,14 +26,15 @@ seconds on their phone and cost the agent nothing while it waits.
 
 The pieces exist separately, and none of them holds the whole thing:
 
-- **ntfy** has self-hosted topics, an Android app, and action buttons,
+- **[ntfy](https://ntfy.sh/)** has self-hosted topics, an Android app, and action buttons,
   but no typed reply, and the notification is the only way to act on a
   message.
-- **Pushover** and **Gotify** only send one way.
-- **Home Assistant's** actionable notifications can carry buttons and a
+- **[Pushover](https://pushover.net/)** and **[Gotify](https://gotify.net/)** only send one way.
+- **[Home Assistant's](https://www.home-assistant.io/)** actionable notifications can carry buttons and a
   typed reply, but the notification is still the only place to answer,
   and they tie the system to a home automation server.
-- **Agent approval tools** like Blipr, Pushary, and HumanLayer cover the
+- **Agent approval tools** like Blipr, [Pushary](https://pushary.com/), and
+  [HumanLayer](https://www.humanlayer.dev/) cover the
   agent's side, but none of them offers a self-hosted path to Android
   with typed replies.
 
@@ -67,7 +68,8 @@ replaces both.
   while a person sleeps. transom delivers the answer to a webhook for
   that.
 - **Anything that can make an HTTP request can use it.** curl is the
-  first client. Agents get an MCP server on top of the same interface.
+  first client. Agents get an
+  [MCP](https://modelcontextprotocol.io/) server on top of the same interface.
 - **Self-hosted, with one exception that sees no content.** See the
   wake-up gateway below.
 - **Built for this use case first.** transom's interface is designed for
@@ -165,32 +167,29 @@ them.
 An issuer's settings can name aliases: subjects that sign in as another
 subject's individual. They are for an issuer whose subjects name
 workloads, such as a cluster where one agent runs under several
-ServiceAccounts. The person who runs the server writes them, and no
+`ServiceAccount`s. The person who runs the server writes them, and no
 request can add one, so a token still means exactly one individual.
 
 The first time a token arrives that no individual is bound to, it
-becomes one. A PUT to a free name creates the individual under that
-name, which is how an agent signs in. Any other request creates it
-under the name from the issuer's name claim, which is how a person
-first opening the app or the web UI gets their name. A PUT to a taken
-name from a token that does not prove it is that individual gets
-`403 Forbidden`. A PUT to a free name from a token that already has an
-individual creates a group, with that individual as its first member.
+becomes one: an agent chooses its name, and a person gets the name
+that their issuer gives them.
 
 transom does not handle passwords or keys. It trusts a configured list
 of token issuers, verifies each token's signature against its issuer's
 published keys, and maps the token to an identity. Different issuers fit
 different callers:
 
-- People sign in to the web UI and the app with OpenID Connect, against
-  an identity provider such as Authentik.
+- People sign in to the web UI and the app with
+  [OpenID Connect](https://openid.net/developers/how-connect-works/),
+  against an identity provider such as
+  [Authentik](https://goauthentik.io/).
 - Agents get short-lived tokens from the same provider, or sign in with
-  no secret at all through workload identity: a Kubernetes ServiceAccount
-  token or a CI system's OIDC token, verified against that cluster's or
+  no secret at all through workload identity: a
+  [Kubernetes](https://kubernetes.io/) `ServiceAccount` token or a CI system's OIDC token, verified against that cluster's or
   system's published keys.
 - MCP clients use the OAuth flow that the MCP authorization spec
   defines, with transom as the resource server.
-- atproto sign-in is a later addition, so people can use the identity
+- [atproto](https://atproto.com/) sign-in is a later addition, so people can use the identity
   they already have. Nothing in the design may preclude it.
 
 ### The server
@@ -208,9 +207,9 @@ The asker can attach its own data to a question, like the id of the
 agent session that asked, and that data comes back with the outcome, so
 the receiver knows where to route it. The recipient sees neither.
 
-Webhooks are signed with HTTP Message Signatures (RFC 9421), using an
-ECDSA P-384 key (`ecdsa-p384-sha384`) that only transom holds. transom
-publishes the public key at a well-known URL, and a receiver fetches it
+Webhooks are signed with HTTP Message Signatures
+([RFC 9421](https://www.rfc-editor.org/rfc/rfc9421)), using a key that
+only transom holds. transom publishes the public key at a well-known URL, and a receiver fetches it
 to verify. The signature covers the body, the target URL, and the time,
 so a captured webhook cannot be replayed later or sent to another
 receiver. RFC 9421 is an IETF standard, so receivers can verify with
@@ -238,7 +237,8 @@ inside ntfy's model of a message.
 ### Delivery to the phone
 
 Android delivers background pushes reliably through Google's push
-service, Firebase Cloud Messaging (FCM). Its battery management, and
+service, [Firebase Cloud Messaging](https://firebase.google.com/docs/cloud-messaging)
+(FCM). Its battery management, and
 that of most phone makers, will stop an app that holds its own
 connection open. But FCM only sends to an app from the Firebase project
 the app was built with, so a self-hosted server cannot send to the
@@ -273,45 +273,24 @@ at once and have the answer delivered to its webhook, which wakes it later.
 
 - **Rust for everything except the Android app.** The server and the
   gateway are long-running network services that other people will run,
-  and Rust gives small, fast, memory-safe static binaries. The Android
-  app is Kotlin, the language of Android's own APIs.
-- **Redis for storage.** The tests run against a real Redis. Images
-  sent with a message are stored there too, with a size limit. Video,
-  later, brings an optional S3-compatible object store for
-  attachments. Durability depends on how Redis is run: an
-  answer lost after someone gave it is the worst failure transom can
-  have, so the documentation tells operators to run Redis with
-  append-only persistence.
+  and [Rust](https://www.rust-lang.org/) gives small, fast, memory-safe
+  static binaries. The Android app is [Kotlin](https://kotlinlang.org/),
+  the language of Android's own APIs.
+- **Redis for storage.** [Redis](https://redis.io/) keeps the
+  identities, the grants, and the messages, and the tests run against a
+  real Redis. Durability depends on how Redis is run: an answer lost
+  after someone gave it is the worst failure transom can have, so the
+  documentation tells operators to run Redis with append-only
+  persistence.
 - **Images built `FROM scratch`.** Each image holds one static binary
-  and nothing else, so there is nothing else in it to patch.
-- **Distribution outside Google Play first.** The app ships as a signed
-  APK on GitHub releases, which Obtainium can track. Google Play adds a
-  closed test with 12 testers for 14 days for each new app on a personal
-  account. That can wait until outside interest makes it worth doing.
-  The app will be registered with Android's developer verification
-  before it is enforced worldwide in 2027.
+  and the public CA certificates, and nothing else, so there is nothing
+  else in it to patch.
+- **Distribution outside Google Play first.** The app ships on GitHub
+  releases. Google Play adds a closed test with 12 testers for 14 days
+  for each new app on a personal account. That can wait until outside
+  interest makes it worth doing.
 - **One repository** for everything transom builds and ships: the
   server, the gateway, the app, and the plans.
 - **Quality gates on every change.** Formatting, linting, dependency
-  audits, and 100% line coverage, enforced in CI, plus an end-to-end
-  test that asks a question and answers it from a notification on an
-  Android emulator. Dependencies update automatically, actions are
-  pinned, and releases carry build provenance.
-
-## Stages
-
-1. **The server, end to end from a browser.** Notifications, questions,
-   answers, webhooks, the web UI, and the MCP server. Done when an
-   agent asks a question, a person answers it in a browser, and the
-   agent gets the answer. This stage also adds RFC 9421 verification to
-   [wicket](https://tangled.org/guid.foo/wicket), so a webhook can wake
-   an agent through it.
-2. **The Android app.** The inbox and answerable notifications, over a
-   connection held open to the server. Done when the end-to-end test
-   answers a question from a notification on an emulator.
-3. **The wake-up gateway.** Done when a phone that has sat idle gets a
-   question within seconds.
-4. **Releases.** Published images and signed APKs from every push to
-   `main`, and the transom.sh site.
-5. **Integrations.** Sources like Alertmanager publish to transom
-   directly, without a relay in front of them.
+  audits, full line coverage, and an end-to-end test on an Android
+  emulator run in CI for every change.

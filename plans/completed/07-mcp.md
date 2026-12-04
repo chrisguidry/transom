@@ -62,8 +62,8 @@ The MCP tools agents use to send, ask, and answer.
   client ID and secret entered in the connector's advanced settings,
   because Authentik does not offer dynamic client registration. The
   issuer must allow the redirects `https://claude.ai/api/mcp/auth_callback`
-  and `https://claude.com/api/mcp/auth_callback`. The README's steps
-  give the rest.
+  and `https://claude.com/api/mcp/auth_callback`. The `connect-claude-ai`
+  skill, `skills/connect-claude-ai/SKILL.md`, gives the rest.
 - Authentik issues the connector's access token to the client, so its
   `aud` is the client ID, and the issuer's `audience` must equal the
   `client_id`. MCP clients also send the `resource` parameter of RFC
