@@ -111,6 +111,8 @@ private fun InboxEntry.standing(me: String): String? {
         State.WITHDRAWN -> "Withdrawn"
         State.DECLINED -> "Declined"
         State.REPLACED -> "Replaced by a newer message"
+        State.ENDED -> "Ended"
+        State.UNKNOWN -> "Closed"
     }
 }
 

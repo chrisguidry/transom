@@ -123,6 +123,8 @@ fn an_ended_exchange_says_how_it_ended() {
         (State::Withdrawn, "Withdrawn"),
         (State::Declined, "Declined"),
         (State::Replaced, "Replaced by a newer message"),
+        (State::Ended, "Ended"),
+        (State::Unknown, "Closed"),
     ];
     for (state, said) in cases {
         assert_eq!(standing(&in_state(state), "@bob").as_deref(), Some(said));

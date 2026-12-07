@@ -23,6 +23,8 @@ class InboxRulesTest {
         state: State = State.OPEN,
         read: Boolean? = false,
         sending: Sending? = null,
+        waiting: Boolean? = null,
+        replyable: Boolean? = null,
     ) =
         InboxEntry(
             Exchange(
@@ -34,6 +36,8 @@ class InboxRulesTest {
                 to = "@bob",
                 created = now.minusSeconds(minutes * 60),
                 message = message,
+                waiting = waiting,
+                replyable = replyable,
             ),
             read,
             sending,
@@ -61,6 +65,23 @@ class InboxRulesTest {
         assertEquals(
             listOf(listOf("only-choices", "prompted"), listOf("alert")),
             listOf(inbox.waiting.map { it.exchange.id }, rows(inbox.unread)),
+        )
+    }
+
+    @Test
+    fun theServersWordOnWaitingAndReplyingComesBeforeTheAppsRule() {
+        val alert =
+            entry(
+                "alert",
+                message = Message(choices = choices),
+                question = true,
+                waiting = false,
+                replyable = false,
+            )
+        val asked = entry("asked", read = null, waiting = true, replyable = true)
+        assertEquals(
+            listOf(listOf(false, false), listOf(true, true)),
+            listOf(alert, asked).map { listOf(it.isWaitingOn("bob"), it.canReply) },
         )
     }
 

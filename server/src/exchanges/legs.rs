@@ -318,6 +318,10 @@ pub(crate) async fn reply_as(
             StatusCode::CONFLICT,
             format!("the exchange is {}", state.as_str()),
         )),
+        Replying::Unknown(state) => Err(Failure::new(
+            StatusCode::CONFLICT,
+            format!("the exchange is {state}"),
+        )),
     }
 }
 

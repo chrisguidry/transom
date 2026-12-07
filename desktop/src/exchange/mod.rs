@@ -47,6 +47,13 @@ pub struct Exchange {
     /// while it went unread.
     #[serde(default)]
     pub repeats: u32,
+    /// Whether the exchange waits on this person's answer, and whether
+    /// this person may reply to it, as the server decides. A server that
+    /// predates them sends neither, and the inbox decides for itself.
+    #[serde(default)]
+    pub waiting: Option<bool>,
+    #[serde(default)]
+    pub replyable: Option<bool>,
 }
 
 impl Exchange {
@@ -65,7 +72,7 @@ impl Exchange {
     }
 }
 
-/// Where an exchange stands: `pending` → `open` → one of the five final
+/// Where an exchange stands: `pending` → `open` → one of the final
 /// states.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -80,6 +87,13 @@ pub enum State {
     /// Ended by a later message from the same sender, to the same
     /// recipient, with the same key.
     Replaced,
+    /// An ongoing situation that is over.
+    Ended,
+    /// A state from a later server. Each rule that looks for `Open` or
+    /// `Pending` reads it as final, so the exchange shows as closed
+    /// rather than failing the whole list or the feed's event.
+    #[serde(other)]
+    Unknown,
 }
 
 /// The recipient's leg: a choice, text, or both.
@@ -248,6 +262,8 @@ pub(crate) mod testing {
             to_picture: None,
             replaces: None,
             repeats: 0,
+            waiting: None,
+            replyable: None,
         }
     }
 
@@ -299,6 +315,21 @@ mod tests {
         assert_eq!(exchange.message.choices[1].key(), "Leave it");
         assert_eq!(exchange.disposition(), Disposition::Question);
         assert_eq!(exchange.message.attachments, Vec::<Attachment>::new());
+    }
+
+    #[test]
+    fn an_exchange_reads_the_states_of_a_later_server() {
+        let read = |state: &str| {
+            let json = format!(
+                r#"{{"id": "01JB", "url": "/exchanges/01JB", "state": "{state}", "question": false,
+                    "from": "@alice", "to": "@bob", "created": "2026-11-04T09:30:00Z",
+                    "message": {{"summary": "Disk hot"}}, "waiting": false, "replyable": false}}"#
+            );
+            let exchange: Exchange = serde_json::from_str(&json).unwrap();
+            (exchange.state, exchange.waiting, exchange.replyable)
+        };
+        assert_eq!(read("ended"), (State::Ended, Some(false), Some(false)));
+        assert_eq!(read("snoozed"), (State::Unknown, Some(false), Some(false)));
     }
 
     #[test]

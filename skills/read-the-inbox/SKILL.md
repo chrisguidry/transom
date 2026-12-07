@@ -54,7 +54,8 @@ The states are `pending`, `open`, `replied`, `expired`, `withdrawn`,
 `declined`, and `replaced`. `from` and `to` are handles such as
 `@chris`, and they tell what you sent from what you received. Only a
 received exchange has `read`, but `read=false` also matches what you
-sent, so check `to`.
+sent, so check `to`. `waiting` is `true` for a question that waits on
+your answer, and `replyable` is `true` when you may reply.
 
 ## Read one exchange
 

@@ -185,6 +185,8 @@ pub fn standing(entry: &Entry, me: &str) -> Option<String> {
         State::Withdrawn => Some("Withdrawn".to_owned()),
         State::Declined => Some("Declined".to_owned()),
         State::Replaced => Some("Replaced by a newer message".to_owned()),
+        State::Ended => Some("Ended".to_owned()),
+        State::Unknown => Some("Closed".to_owned()),
     }
 }
 

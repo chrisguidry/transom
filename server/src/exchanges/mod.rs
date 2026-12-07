@@ -16,6 +16,7 @@ mod reading;
 pub(crate) mod records;
 mod repeats;
 mod replacing;
+mod replying;
 pub(crate) mod retention;
 pub(crate) mod sending;
 #[cfg(test)]
@@ -156,6 +157,8 @@ pub(crate) async fn view(app: &App, exchange: &Exchange, viewer: &str) -> Result
         "created": timestamp(exchange.created),
         "message": message_view(exchange, viewer),
         "reply": reply,
+        "waiting": replying::waits_on(exchange, viewer),
+        "replyable": replying::replyable(exchange, is_recipient(app, exchange, viewer).await?),
     });
     party(app, &mut view, "from", &exchange.sender).await?;
     party(app, &mut view, "to", &exchange.recipient).await?;

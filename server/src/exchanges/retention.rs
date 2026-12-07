@@ -96,7 +96,7 @@ fn aged_from(exchange: &Exchange, now: i64) -> Option<i64> {
     match exchange.state {
         State::Replied => Some(exchange.reply.as_ref().map_or(now, |reply| reply.at)),
         State::Expired => Some(exchange.expires.unwrap_or(now)),
-        State::Withdrawn | State::Declined | State::Replaced => Some(now),
+        State::Withdrawn | State::Declined | State::Replaced | State::Ended => Some(now),
         State::Open | State::Pending => None,
     }
 }

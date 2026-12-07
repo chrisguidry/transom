@@ -113,6 +113,34 @@ class ExchangeTest {
     }
 
     @Test
+    fun readsWhetherItWaitsOnSomeoneAndTakesTheirReply() {
+        val id = asked()
+        assertEquals(
+            listOf(false to false, true to true),
+            listOf(alice, bob).map { asSeenBy(it, id).run { waiting to replyable } },
+        )
+    }
+
+    @Test
+    fun readsAStateOfALaterServerAsFinal() {
+        val states =
+            listOf("ended", "snoozed").map { state ->
+                TransomJson.decodeFromString<Exchange>(
+                        """
+                        {"id": "1", "url": "/exchanges/1", "state": "$state", "question": false,
+                         "from": "@alice", "to": "@bob", "created": "2026-11-04T09:30:00.123Z",
+                         "message": {"body": "Disk hot"}}
+                        """,
+                    )
+                    .state
+            }
+        assertEquals(
+            listOf(State.ENDED to true, State.UNKNOWN to true),
+            states.map { it to it.isFinal },
+        )
+    }
+
+    @Test
     fun readsTheDispositionTheSenderGave() {
         val id = server.send(alice, "bob", """{"body": "Disk full", "disposition": "problem"}""")
         assertEquals(Disposition.PROBLEM, asSeenBy(bob, id).disposition)

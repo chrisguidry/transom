@@ -82,6 +82,8 @@ class MetaTest(private val entry: InboxEntry, private val line: String) {
                 arrayOf<Any>(entry(State.WITHDRAWN), "Alertmanager · Withdrawn"),
                 arrayOf<Any>(entry(State.DECLINED), "Alertmanager · Declined"),
                 arrayOf<Any>(entry(State.REPLACED), "Alertmanager · Replaced by a newer message"),
+                arrayOf<Any>(entry(State.ENDED), "Alertmanager · Ended"),
+                arrayOf<Any>(entry(State.UNKNOWN), "Alertmanager · Closed"),
                 arrayOf<Any>(
                     entry(question = true, sending = Sending("raise", null)),
                     "Alertmanager · Your answer, Raise and restart, is not sent yet",

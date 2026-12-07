@@ -137,30 +137,43 @@ data class InboxEntry(
     val lost: Sending? = null,
 ) {
     /**
-     * Whether this waits on [name]: an open question someone else asked, which asks for an answer
-     * rather than offering actions, and which [name] has not answered. A question with a prompt
-     * asks for one, and so does one with only choices. One with choices and links, and no prompt,
-     * is an alert whose choices are actions, such as Silence beside a dashboard: nothing breaks if
-     * no one takes them. The web's `inbox::waits_on` is the same rule.
+     * Whether this waits on [name]: the server says so, and [name] has not answered from this
+     * phone. A server that does not say decides by the rule it used before it did: an open question
+     * someone else asked, which asks for an answer rather than offering actions. A question with a
+     * prompt asks for one, and so does one with only choices. One with choices and links, and no
+     * prompt, is an alert whose choices are actions, such as Silence beside a dashboard: nothing
+     * breaks if no one takes them.
      */
-    fun isWaitingOn(name: String): Boolean =
-        exchange.question &&
-            exchange.state == State.OPEN &&
-            exchange.from != "@$name" &&
-            sending == null &&
-            (exchange.message.prompt != null || exchange.message.links.isEmpty())
+    fun isWaitingOn(name: String): Boolean {
+        val waiting =
+            exchange.waiting
+                ?: (exchange.question &&
+                    exchange.from != "@$name" &&
+                    (exchange.message.prompt != null || exchange.message.links.isEmpty()))
+        return waiting && exchange.state == State.OPEN && sending == null
+    }
 
     /**
-     * The choices [name] may answer with from a row, without opening the exchange: those of an open
-     * question to them, three at most, when no prompt asks for text.
+     * Whether this person may reply now: the server says they may, or, from a server that does not
+     * say, they are a recipient, which only a recipient's read state shows. Either way, only once
+     * from this phone. The state is checked here too, because the copy can say an exchange ended
+     * before the server's next word on whether it takes a reply arrives.
+     */
+    val canReply: Boolean
+        get() =
+            (exchange.replyable ?: (read != null)) &&
+                exchange.state == State.OPEN &&
+                sending == null
+
+    /**
+     * The choices [name] may answer with from a row, without opening the exchange: those of a
+     * question they may reply to and did not send, three at most, when no prompt asks for text.
      */
     fun rowChoices(name: String): List<Choice> {
         val message = exchange.message
         val answerable =
-            exchange.state == State.OPEN &&
+            canReply &&
                 exchange.from != "@$name" &&
-                read != null &&
-                sending == null &&
                 message.prompt == null &&
                 message.choices.size <= 3
         return if (answerable) message.choices else emptyList()

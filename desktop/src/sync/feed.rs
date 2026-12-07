@@ -84,7 +84,12 @@ fn decode(kind: &str, data: &str) -> Option<Event> {
         id: String,
     }
     match kind {
-        "exchange" => serde_json::from_str(data).ok().map(Event::Changed),
+        "exchange" => serde_json::from_str(data)
+            .inspect_err(
+                |error| tracing::warn!(%error, "the feed sent an exchange this app cannot read"),
+            )
+            .ok()
+            .map(Event::Changed),
         "gone" => serde_json::from_str::<GoneId>(data)
             .ok()
             .map(|gone| Event::Gone(gone.id)),
@@ -148,6 +153,17 @@ mod tests {
         let (kind, data) = lines.event().unwrap();
         assert_eq!(decode(&kind, &data), Some(Event::Gone("01JB".to_owned())));
         assert_eq!(lines.event(), None);
+    }
+
+    #[test]
+    fn an_exchange_in_a_state_this_app_does_not_know_is_heard() {
+        let data = r#"{"id": "01JB", "url": "/exchanges/01JB", "state": "snoozed",
+            "question": false, "from": "@alice", "to": "@bob",
+            "created": "2026-11-04T09:30:00Z", "message": {"summary": "Disk hot"}}"#;
+        assert!(matches!(
+            decode("exchange", data),
+            Some(Event::Changed(exchange)) if exchange.state == crate::exchange::State::Unknown
+        ));
     }
 
     #[test]

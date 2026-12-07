@@ -22,12 +22,16 @@ import kotlinx.serialization.json.Json
  *
  * [replaces] is the exchange with the same key that this one ended as `replaced`. [repeats] counts
  * how many times the server has shown an urgent exchange again while it went unread.
+ *
+ * [waiting] says whether the exchange waits on this person's answer, and [replyable] whether this
+ * person may reply to it, as the server decides. A server that predates them sends neither, and the
+ * inbox decides for itself. A [state] this app does not know reads as [State.UNKNOWN].
  */
 @Serializable
 data class Exchange(
     val id: String,
     val url: String,
-    val state: State,
+    val state: State = State.UNKNOWN,
     val question: Boolean,
     val from: String,
     val to: String,
@@ -42,6 +46,8 @@ data class Exchange(
     @SerialName("to_picture") val toPicture: String? = null,
     val replaces: String? = null,
     val repeats: Int = 0,
+    val waiting: Boolean? = null,
+    val replyable: Boolean? = null,
 )
 
 /**
@@ -51,7 +57,7 @@ data class Exchange(
 val Exchange.disposition: Disposition
     get() = message.disposition ?: if (question) Disposition.QUESTION else Disposition.INFORMATIONAL
 
-/** Where an exchange stands: `pending` → `open` → one of the five final states. */
+/** Where an exchange stands: `pending` → `open` → one of the final states. */
 @Serializable
 enum class State {
     /** Held while the recipient decides whether to accept a sender it has not accepted yet. */
@@ -63,7 +69,16 @@ enum class State {
     @SerialName("declined") DECLINED,
 
     /** Ended by a later message from the same sender, to the same recipient, with the same key. */
-    @SerialName("replaced") REPLACED;
+    @SerialName("replaced") REPLACED,
+
+    /** An ongoing situation that is over. */
+    @SerialName("ended") ENDED,
+
+    /**
+     * A state from a later server. It is final, so the exchange shows as closed rather than failing
+     * the whole list or the feed's event.
+     */
+    @SerialName("unknown") UNKNOWN;
 
     /** Whether the exchange has ended, so nothing more will change it. */
     val isFinal: Boolean

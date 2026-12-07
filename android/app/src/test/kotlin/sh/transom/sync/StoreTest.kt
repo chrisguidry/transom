@@ -87,6 +87,20 @@ class StoreTest {
     }
 
     @Test
+    fun keepsTheStatesOfALaterServer() = runBlocking {
+        copies.replace(
+            listOf(
+                exchange("ended", state = State.ENDED, created = 2),
+                exchange("later", state = State.UNKNOWN, created = 1),
+            ),
+        )
+        assertEquals(
+            listOf(State.ENDED, State.UNKNOWN),
+            inbox().entries.map { it.exchange.state },
+        )
+    }
+
+    @Test
     fun aLaterReplyReplacesOneStillQueued() = runBlocking {
         copies.replace(listOf(exchange("asked")))
         val outbox = Outbox(store) {}

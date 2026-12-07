@@ -45,6 +45,7 @@ pub(super) fn standing(state: &str, question: bool) -> Option<&'static str> {
         "withdrawn" => Some("Withdrawn"),
         "declined" => Some("Declined"),
         "replaced" => Some("Replaced by a newer message"),
+        "ended" => Some("Ended"),
         _ => None,
     }
 }
@@ -312,7 +313,7 @@ pub(crate) fn exchange(me: &str, exchange: &Value, role: &Role) -> Result<Respon
             .unwrap_or("Add a note, if you like")
             .to_owned(),
         reader: role.recipient.then(|| me.to_owned()),
-        can_reply: role.recipient && open,
+        can_reply: exchange["replyable"] == true,
         can_withdraw: role.sender && (open || state == "pending"),
         live: open || state == "pending",
         standing: standing(&state, exchange["question"] == true),

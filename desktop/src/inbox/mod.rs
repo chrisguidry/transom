@@ -35,44 +35,44 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// Whether this waits on `me`: an open question someone else asked,
-    /// which asks for an answer and which `me` has not answered. A
-    /// question with choices and links, and no prompt, is an alert whose
-    /// choices are actions, such as Silence beside a dashboard: nothing
-    /// breaks if no one takes them. The web's `inbox::waits_on` is the
-    /// same rule.
+    /// Whether this waits on `me`: the server says so, and `me` has not
+    /// answered from this device. A server that does not say decides by
+    /// the rule it used before it did: an open question someone else
+    /// asked, which asks for an answer. A question with choices and
+    /// links, and no prompt, is an alert whose choices are actions, such
+    /// as Silence beside a dashboard: nothing breaks if no one takes them.
     pub fn waits_on(&self, me: &str) -> bool {
         let exchange = &self.exchange;
-        exchange.question
-            && exchange.state == State::Open
-            && exchange.from != me
-            && self.sending.is_none()
-            && (exchange.message.prompt.is_some() || exchange.message.links.is_empty())
+        let waiting = exchange.waiting.unwrap_or_else(|| {
+            exchange.question
+                && exchange.from != me
+                && (exchange.message.prompt.is_some() || exchange.message.links.is_empty())
+        });
+        waiting && exchange.state == State::Open && self.sending.is_none()
     }
 
     /// The choices `me` may answer with from a row, without opening the
-    /// exchange: those of an open question to them, three at most, when
-    /// no prompt asks for text.
+    /// exchange: those of a question `me` may reply to, three at most,
+    /// when no prompt asks for text.
     pub fn row_choices(&self, me: &str) -> &[Choice] {
-        let exchange = &self.exchange;
-        let answerable = exchange.state == State::Open
-            && exchange.from != me
-            && self.read.is_some()
-            && self.sending.is_none()
-            && exchange.message.prompt.is_none()
-            && exchange.message.choices.len() <= 3;
-        if answerable {
-            &exchange.message.choices
+        let message = &self.exchange.message;
+        if self.can_reply(me) && message.prompt.is_none() && message.choices.len() <= 3 {
+            &message.choices
         } else {
             &[]
         }
     }
 
-    /// Whether `me` may reply now.
+    /// Whether `me` may reply now: the server says `me` may, or, from a
+    /// server that does not say, `me` is a recipient. Either way, not to
+    /// what `me` sent, and only once from this device. The state is
+    /// checked here too, because the app marks an exchange answered
+    /// before the server's next word on it arrives.
     pub fn can_reply(&self, me: &str) -> bool {
-        self.exchange.state == State::Open
-            && self.exchange.from != me
-            && self.read.is_some()
+        let exchange = &self.exchange;
+        exchange.replyable.unwrap_or(self.read.is_some())
+            && exchange.state == State::Open
+            && exchange.from != me
             && self.sending.is_none()
     }
 
@@ -352,6 +352,30 @@ mod tests {
         let mut ended = question("b", &["Yes", "No"]);
         ended.state = State::Expired;
         assert!(!entry(ended).can_reply("@bob"));
+    }
+
+    #[test]
+    fn the_servers_word_on_waiting_and_replying_comes_before_the_apps_rule() {
+        let mut alert = question("a", &["Silence"]);
+        alert.waiting = Some(false);
+        alert.replyable = Some(false);
+        let alert = entry(alert);
+        assert_eq!(
+            (
+                alert.waits_on("@bob"),
+                alert.can_reply("@bob"),
+                alert.row_choices("@bob").len()
+            ),
+            (false, false, 0)
+        );
+        let mut asked = exchange("b");
+        asked.waiting = Some(true);
+        asked.replyable = Some(true);
+        let asked = entry(asked);
+        assert_eq!(
+            (asked.waits_on("@bob"), asked.can_reply("@bob")),
+            (true, true)
+        );
     }
 
     #[test]

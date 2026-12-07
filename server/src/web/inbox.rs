@@ -71,21 +71,9 @@ impl Inbox {
     }
 }
 
-/// Whether `exchange` waits on `me`: an open question someone else asked,
-/// which asks for an answer rather than offering actions. A question with
-/// a prompt asks for one, and so does one with only choices. One with
-/// choices and links, and no prompt, is an alert whose choices are
-/// actions, such as Silence beside a dashboard: nothing breaks if no one
-/// takes them.
-pub(crate) fn waits_on(exchange: &Value, me: &str) -> bool {
-    let message = &exchange["message"];
-    let linked = message["link"]
-        .as_array()
-        .is_some_and(|links| !links.is_empty());
-    exchange["question"] == true
-        && exchange["state"] == "open"
-        && exchange["from"] != me
-        && (message["prompt"].is_string() || !linked)
+/// Whether `exchange` waits on the viewer, as the view says.
+fn waits(exchange: &Value) -> bool {
+    exchange["waiting"] == true
 }
 
 /// Whether the inbox leaves `exchange` out: one that a later message with
@@ -108,9 +96,8 @@ pub(crate) fn inbox(exchanges: &[Value], me: &str, now: Timestamp) -> Inbox {
         .iter()
         .filter(|exchange| !hidden(exchange, &replaced))
         .collect();
-    let (waiting, rest): (Vec<&Value>, Vec<&Value>) = listed
-        .into_iter()
-        .partition(|exchange| waits_on(exchange, me));
+    let (waiting, rest): (Vec<&Value>, Vec<&Value>) =
+        listed.into_iter().partition(|exchange| waits(exchange));
     let (unread, read): (Vec<&Value>, Vec<&Value>) = rest
         .into_iter()
         .partition(|exchange| exchange["read"] == false);
@@ -170,7 +157,7 @@ fn row(group: &[&Value], me: &str, now: Timestamp) -> Row {
     let exchange = group[0];
     let message = &exchange["message"];
     let unread = exchange["read"] == false;
-    let waiting = waits_on(exchange, me);
+    let waiting = waits(exchange);
     let other = if exchange["from"] == me { "to" } else { "from" };
     let mut meta = meta(exchange, me);
     if group.len() > 1 {
@@ -202,18 +189,17 @@ fn row(group: &[&Value], me: &str, now: Timestamp) -> Row {
     }
 }
 
-/// The choices a row offers as buttons: those of an open question `me`
-/// may answer, when there are three at most and no prompt asks for text.
-/// Anything else is answered on the exchange's page.
+/// The choices a row offers as buttons: those of a question `me` may
+/// answer and did not send, when there are three at most and no prompt
+/// asks for text. Anything else is answered on the exchange's page.
 fn choices(exchange: &Value, me: &str) -> Vec<(String, String)> {
     let message = &exchange["message"];
     let choices = message["choices"]
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
-    let answerable = exchange["state"] == "open"
+    let answerable = exchange["replyable"] == true
         && exchange["from"] != me
-        && exchange["read"].is_boolean()
         && !message["prompt"].is_string()
         && choices.len() <= 3;
     if !answerable {
@@ -277,6 +263,7 @@ pub(crate) fn meta(exchange: &Value, me: &str) -> String {
         "expired" => Some("Expired".to_owned()),
         "withdrawn" => Some("Withdrawn".to_owned()),
         "declined" => Some("Declined".to_owned()),
+        "ended" => Some("Ended".to_owned()),
         _ => None,
     };
     parts.extend(state);

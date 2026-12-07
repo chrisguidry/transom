@@ -41,6 +41,8 @@ pub(crate) enum State {
     Withdrawn,
     Declined,
     Replaced,
+    /// An ongoing situation that is over.
+    Ended,
 }
 
 impl State {
@@ -53,6 +55,7 @@ impl State {
             State::Withdrawn => "withdrawn",
             State::Declined => "declined",
             State::Replaced => "replaced",
+            State::Ended => "ended",
         }
     }
 
@@ -65,6 +68,7 @@ impl State {
             "withdrawn" => State::Withdrawn,
             "declined" => State::Declined,
             "replaced" => State::Replaced,
+            "ended" => State::Ended,
             _ => return None,
         })
     }

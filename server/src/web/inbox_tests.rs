@@ -4,7 +4,7 @@
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
-use super::inbox::{inbox, meta, relative, waits_on};
+use super::inbox::{inbox, meta, relative};
 
 const ME: &str = "@chris";
 
@@ -12,7 +12,8 @@ fn now() -> Timestamp {
     "2026-11-05T12:00:00Z".parse().unwrap()
 }
 
-/// An open one-way message from Alertmanager to `@chris`, unread, made
+/// An open one-way message from Alertmanager to `@chris`, unread, which
+/// `@chris` may reply to and which does not wait on it, made
 /// `minutes` before `now`, with `changes` laid over it: a top-level field
 /// replaces the exchange's own, and `message` replaces fields of the
 /// message.
@@ -23,6 +24,7 @@ fn exchange(id: &str, minutes: i64, changes: &Value) -> Value {
         "from": "@alertmanager", "from_name": "Alertmanager", "to": ME,
         "created": created.to_string(),
         "message": {"summary": id, "urgency": "normal"}, "read": false,
+        "waiting": false, "replyable": true,
     });
     for (field, value) in changes.as_object().unwrap() {
         if field == "message" {
@@ -41,39 +43,13 @@ fn ids(rows: &[super::inbox::Row]) -> Vec<&str> {
 }
 
 #[test]
-fn a_question_waits_when_it_asks_for_an_answer() {
-    let choices = json!([{"label": "Restart"}]);
-    let link = json!([{"href": "https://grafana/d"}]);
-    let cases = [
-        (
-            json!({"question": true, "message": {"choices": choices}}),
-            true,
-        ),
-        (
-            json!({"question": true, "message": {"prompt": "Why?", "link": link}}),
-            true,
-        ),
-        (
-            json!({"question": true, "message": {"choices": choices, "link": link}}),
-            false,
-        ),
-        (json!({"question": true, "from": ME}), false),
-        (json!({"question": true, "state": "replied"}), false),
-        (json!({}), false),
-    ];
-    for (changes, waits) in cases {
-        assert_eq!(
-            waits_on(&exchange("x", 1, &changes), ME),
-            waits,
-            "{changes}"
-        );
-    }
-}
-
-#[test]
 fn sorts_what_waits_what_is_unread_and_what_came_earlier() {
     let listed = [
-        exchange("asked", 1, &json!({"question": true, "read": true})),
+        exchange(
+            "asked",
+            1,
+            &json!({"question": true, "waiting": true, "read": true}),
+        ),
         exchange("new", 2, &json!({})),
         exchange("seen", 3, &json!({"read": true})),
         exchange(
@@ -100,7 +76,11 @@ fn leaves_out_what_was_replaced_and_answered_requests() {
             4,
             &json!({"from": "@transom", "state": "replied"}),
         ),
-        exchange("asking", 5, &json!({"from": "@transom", "question": true})),
+        exchange(
+            "asking",
+            5,
+            &json!({"from": "@transom", "question": true, "waiting": true}),
+        ),
     ];
     let inbox = inbox(&listed, ME, now());
     assert_eq!(
@@ -200,7 +180,7 @@ fn a_waiting_row_stays_full_size_once_read() {
     let listed = [exchange(
         "asked",
         1,
-        &json!({"question": true, "read": true}),
+        &json!({"question": true, "waiting": true, "read": true}),
     )];
     let row = &inbox(&listed, ME, now()).waiting[0];
     assert_eq!((row.full, row.unread), (true, false));
@@ -219,7 +199,7 @@ fn a_row_answers_a_short_question_with_its_choices() {
     let listed = [exchange(
         "asked",
         1,
-        &json!({"question": true, "message": {"choices": choices}}),
+        &json!({"question": true, "waiting": true, "message": {"choices": choices}}),
     )];
     let row = &inbox(&listed, ME, now()).waiting[0];
     assert_eq!(
@@ -235,13 +215,29 @@ fn a_row_answers_a_short_question_with_its_choices() {
 fn a_row_leaves_to_the_page_what_it_cannot_answer_in_one_tap() {
     let four = json!([{"label": "A"}, {"label": "B"}, {"label": "C"}, {"label": "D"}]);
     let cases = [
-        json!({"question": true, "message": {"choices": four}}),
-        json!({"question": true, "message": {"choices": [{"label": "A"}], "prompt": "Why?"}}),
+        json!({"question": true, "waiting": true, "message": {"choices": four}}),
+        json!({"question": true, "waiting": true, "message": {"choices": [{"label": "A"}], "prompt": "Why?"}}),
     ];
     for changes in cases {
         let listed = [exchange("asked", 1, &changes)];
         assert!(
             inbox(&listed, ME, now()).waiting[0].choices.is_empty(),
+            "{changes}"
+        );
+    }
+}
+
+#[test]
+fn a_row_offers_no_choices_the_viewer_cannot_reply_with() {
+    let choices = json!([{"label": "Silence"}]);
+    let cases = [
+        json!({"replyable": false, "message": {"choices": choices}}),
+        json!({"from": ME, "to": "@homelab", "message": {"choices": choices}}),
+    ];
+    for changes in cases {
+        let listed = [exchange("alert", 1, &changes)];
+        assert!(
+            inbox(&listed, ME, now()).unread[0].choices.is_empty(),
             "{changes}"
         );
     }
@@ -296,6 +292,7 @@ fn a_meta_line_says_who_and_where_it_stands_in_words() {
         (json!({"state": "expired"}), "Alertmanager · Expired"),
         (json!({"state": "withdrawn"}), "Alertmanager · Withdrawn"),
         (json!({"state": "declined"}), "Alertmanager · Declined"),
+        (json!({"state": "ended"}), "Alertmanager · Ended"),
         (
             json!({"from": ME, "to": "@claude", "to_name": "Claude", "question": true}),
             "To Claude · Waiting for an answer",
@@ -355,6 +352,7 @@ fn a_page_says_where_an_exchange_stands_in_words() {
         ("withdrawn", true, Some("Withdrawn")),
         ("declined", false, Some("Declined")),
         ("replaced", false, Some("Replaced by a newer message")),
+        ("ended", false, Some("Ended")),
     ];
     for (state, question, words) in cases {
         assert_eq!(super::pages::standing(state, question), words, "{state}");

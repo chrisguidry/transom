@@ -155,8 +155,7 @@ fun ExchangeScreen(
                         reply.text,
                     ),
                 )
-            } else if (open && shown.read != null && sending == null) {
-                // Only a recipient has a read state, so only a recipient answers.
+            } else if (shown.canReply) {
                 AnswerForm(
                     message,
                     markdown,

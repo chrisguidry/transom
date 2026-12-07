@@ -128,6 +128,9 @@ pub(crate) enum Replying {
     /// The exchange was not open: it has this state, and this reply if it
     /// was already replied to.
     Refused(State, Option<Reply>),
+    /// The exchange is in a state that a later server wrote and this one
+    /// does not know, so it takes no reply here.
+    Unknown(String),
 }
 
 static REPLY: LazyLock<Script> = LazyLock::new(|| {
@@ -153,9 +156,14 @@ pub(crate) async fn reply(store: &Store, id: &str, reply: &Reply) -> redis::Redi
         .arg(id)
         .invoke_async(&mut connection)
         .await?;
-    Ok(match State::parse(&status) {
-        Some(state) => Replying::Refused(state, serde_json::from_str(&existing).ok()),
-        None => Replying::Accepted,
+    // The script answers `accepted` only when it wrote the reply. Any
+    // other answer is the exchange's state, which a server one release
+    // older or newer than the one that wrote it may not know: reading
+    // that as accepted would announce a reply that was never written.
+    Ok(match (status.as_str(), State::parse(&status)) {
+        ("accepted", _) => Replying::Accepted,
+        (_, Some(state)) => Replying::Refused(state, serde_json::from_str(&existing).ok()),
+        (_, None) => Replying::Unknown(status),
     })
 }
 
