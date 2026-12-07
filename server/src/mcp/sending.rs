@@ -186,7 +186,8 @@ impl Tools {
         For a situation that lasts, such as an outage or an hour of maintenance, send ongoing: \
         true with a key. It stays in going_on until you end it, a recipient ends it, or its \
         lease runs out. Send again with the key to update it: the update replaces the whole \
-        message, so repeat what the body should keep, and renews the lease."
+        message, so repeat what the body should keep, and renews the lease. A send to a group \
+        you are not a member of waits until the group allows you."
     )]
     async fn notify(
         &self,
