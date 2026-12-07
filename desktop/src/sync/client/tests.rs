@@ -23,11 +23,25 @@ async fn the_list_has_what_was_sent_unread() {
     assert_eq!(listed[0].read, Some(false));
 }
 
+fn chose(choice: &str) -> Sending {
+    Sending {
+        choice: Some(choice.to_owned()),
+        text: None,
+    }
+}
+
+fn said(text: &str) -> Sending {
+    Sending {
+        choice: None,
+        text: Some(text.to_owned()),
+    }
+}
+
 #[tokio::test]
 async fn a_reply_is_accepted_with_the_exchange_it_ended() {
     let pair = Pair::start().await;
     let id = pair.ask("Restart?", &["Yes", "No"]).await;
-    let replied = pair.client().reply(&id, Some("Yes"), None).await;
+    let replied = pair.client().reply(&id, &chose("Yes"), None).await;
     assert!(matches!(
         replied,
         Ok(Replied::Accepted(exchange))
@@ -41,7 +55,7 @@ async fn a_reply_with_text_is_accepted() {
     let question = json!({ "summary": "Why?", "prompt": "Say why" });
     let id = pair.server.send(&pair.alice, "@bob", question).await;
     pair.client()
-        .reply(&id, None, Some("Because"))
+        .reply(&id, &said("Because"), None)
         .await
         .unwrap();
     let exchange = pair.server.exchange(&pair.bob, &id).await;
@@ -53,7 +67,7 @@ async fn a_reply_after_another_loses_to_it() {
     let pair = Pair::start().await;
     let id = pair.ask("Restart?", &["Yes", "No"]).await;
     pair.server.reply(&pair.bob, &id, "Yes").await;
-    let replied = pair.client().reply(&id, Some("No"), None).await;
+    let replied = pair.client().reply(&id, &chose("No"), None).await;
     assert!(matches!(
         replied,
         Ok(Replied::Lost(winner)) if winner.by == "@bob" && winner.choice.as_deref() == Some("Yes")
@@ -65,7 +79,7 @@ async fn the_same_reply_again_is_accepted() {
     let pair = Pair::start().await;
     let id = pair.ask("Restart?", &["Yes", "No"]).await;
     pair.server.reply(&pair.bob, &id, "Yes").await;
-    let replied = pair.client().reply(&id, Some("Yes"), None).await;
+    let replied = pair.client().reply(&id, &chose("Yes"), None).await;
     assert!(matches!(replied, Ok(Replied::Accepted(_))));
 }
 
@@ -76,7 +90,7 @@ async fn a_reply_to_a_withdrawn_message_is_refused_for_good() {
     pair.server.client(&pair.alice).withdraw(&id).await.unwrap();
     let failure = pair
         .client()
-        .reply(&id, Some("Yes"), None)
+        .reply(&id, &chose("Yes"), None)
         .await
         .unwrap_err();
     assert_eq!(
@@ -84,6 +98,46 @@ async fn a_reply_to_a_withdrawn_message_is_refused_for_good() {
         "transom answered 409: the exchange is withdrawn"
     );
     assert!(!failure.transient());
+}
+
+/// Has `@alice` start a situation for `@bob` that offers Silence, and
+/// returns its id.
+async fn situation(pair: &Pair) -> String {
+    let started = json!({ "summary": "Disk hot", "ongoing": true, "key": "disk",
+                          "choices": [{ "label": "Silence", "id": "silence" }] });
+    pair.server.send(&pair.alice, "@bob", started).await
+}
+
+#[tokio::test]
+async fn a_reply_to_an_ongoing_exchange_names_its_revision() {
+    let pair = Pair::start().await;
+    let id = situation(&pair).await;
+    let replied = pair.client().reply(&id, &chose("silence"), Some(1)).await;
+    assert!(matches!(
+        replied,
+        Ok(Replied::Accepted(exchange)) if exchange.state == State::Open && exchange.replyable == Some(false)
+    ));
+}
+
+#[tokio::test]
+async fn a_reply_to_an_earlier_revision_is_refused_for_good() {
+    let pair = Pair::start().await;
+    let id = situation(&pair).await;
+    let update = json!({ "summary": "Disk hotter", "ongoing": true, "key": "disk",
+                         "choices": [{ "label": "Silence", "id": "silence" }] });
+    pair.server.send(&pair.alice, "@bob", update).await;
+    let replied = pair.client().reply(&id, &chose("silence"), Some(1)).await;
+    assert!(matches!(replied, Ok(Replied::Stale)));
+}
+
+#[tokio::test]
+async fn a_recipient_ends_an_ongoing_exchange_once() {
+    let pair = Pair::start().await;
+    let id = situation(&pair).await;
+    let ended = pair.client().end(&id).await.unwrap().unwrap();
+    assert_eq!(ended.state, State::Ended);
+    assert_eq!(ended.ended_by.as_deref(), Some("@bob"));
+    assert_eq!(pair.client().end(&id).await.unwrap(), None);
 }
 
 #[tokio::test]
@@ -199,8 +253,8 @@ async fn a_picture_is_fetched_from_the_sessions_own_server() {
 #[tokio::test]
 async fn an_attached_image_is_fetched() {
     let pair = Pair::start().await;
-    let id = pair.attach("graph.png").await;
-    let fetched = pair.client().attachment(&id, "graph.png").await;
+    let url = pair.attached("graph.png").await;
+    let fetched = pair.client().picture(&url).await;
     assert_eq!(fetched.unwrap(), PICTURE);
 }
 

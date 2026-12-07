@@ -58,7 +58,7 @@ import sh.transom.sync.InboxEntry
  * time, the sender's picture, who sent it and how long ago, the summary, and the body; then, within
  * reach of a thumb, when it rings again, the question's choices and the message's first link, Got
  * it, and Open in transom. [onDone] closes the page once the exchange is no longer an open, unread
- * message waiting on this person.
+ * message waiting on this person, as when its situation ends.
  */
 @Composable
 internal fun AlertScreen(
@@ -88,14 +88,16 @@ internal fun AlertScreen(
     val context = LocalContext.current
     val arrived =
         DateUtils.getRelativeTimeSpanString(
-            exchange.created.toEpochMilli(),
+            exchange.alertedAt.toEpochMilli(),
             System.currentTimeMillis(),
             DateUtils.MINUTE_IN_MILLIS,
         )
-    // The page says when it rings again, until the last repeat has rung.
+    // The page says when it rings again, until the last repeat has rung. The repeats count from
+    // the revision that sounded, which for an ongoing exchange that rose to urgent is not its
+    // first.
     val next =
         REPEATS.getOrNull(exchange.repeats)?.let {
-            DateFormat.getTimeFormat(context).format(Date.from(exchange.created.plus(it)))
+            DateFormat.getTimeFormat(context).format(Date.from(exchange.alertedAt.plus(it)))
         }
     // A long body reads more easily from the left than centered.
     var long by remember(body) { mutableStateOf(false) }

@@ -54,6 +54,9 @@ struct Shown {
 /// What a host has to be told after the menu changed.
 struct Changes {
     status: Option<&'static str>,
+    /// Whether the icons changed, as they do when something urgent
+    /// starts or stops going on.
+    icons: bool,
     tooltip: bool,
     count: Option<String>,
     /// The items the layout before also had, with their properties that
@@ -88,6 +91,7 @@ impl Shown {
         let status = item::status(&menu);
         let changes = Changes {
             status: (status != item::status(&self.menu)).then_some(status),
+            icons: item::icons(&menu) != item::icons(&self.menu),
             tooltip: menu.tooltip() != self.menu.tooltip(),
             count: Some(menu.count()).filter(|count| *count != self.menu.count()),
             properties: layout.changed(&self.layout),
@@ -170,6 +174,10 @@ impl StatusNotifier {
 
     async fn tell(&self, changes: Changes) -> zbus::Result<()> {
         let item = SignalEmitter::new(&self.connection, item::PATH)?;
+        if changes.icons {
+            Item::new_icon(&item).await?;
+            Item::new_attention_icon(&item).await?;
+        }
         if let Some(status) = changes.status {
             Item::new_status(&item, status).await?;
         }

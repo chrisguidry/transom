@@ -128,9 +128,15 @@ their phone.
 An exchange is one back and forth: a **message** from the sender, and
 a **reply** if there is one. A one-way notification is an exchange with
 only its message. A message with choices, or with a prompt for text,
-is a **question**, and it stays open until someone replies. Any
-message can take a free-text reply, so a reply to an alert can start a
-triage session. A reply is a choice, text, or both.
+is a **question**, and it stays open until someone replies. Only a
+question takes a reply, so a sender that wants a typed answer sends a
+prompt. A reply is a choice, text, or both.
+
+An **ongoing** exchange is about a situation that lasts, such as an
+alert that fires or an hour of maintenance. Its sender updates it while
+it lasts, and it stays open until its sender or a recipient ends it,
+or its lease runs out. A reply to an ongoing question answers one
+revision and does not end it.
 
 The person answering has to understand what they decide, so a question
 has room to explain itself:

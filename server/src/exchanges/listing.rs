@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::records::{self, Found, State as ExchangeState};
+use super::records::{self, Exchange, Found, State as ExchangeState};
 use super::waiting;
 use super::{is_recipient, view};
 use crate::app::{App, Failure};
@@ -23,7 +23,41 @@ pub(crate) struct Filters {
     pub(crate) state: Option<String>,
     pub(crate) read: Option<bool>,
     pub(crate) question: Option<bool>,
+    /// Only ongoing exchanges, or only the others.
+    pub(crate) ongoing: Option<bool>,
+    /// Only exchanges that are open, or ended after this time, as RFC
+    /// 3339 writes it.
+    pub(crate) ended_after: Option<String>,
     pub(crate) limit: Option<usize>,
+}
+
+/// When `exchange` ended, as far as it records: an ongoing exchange's
+/// end, a reply, or an expiry. An exchange that ended another way without
+/// recording when, such as one withdrawn, counts from when it was sent.
+/// One still open or held has not ended.
+fn ended_at(exchange: &Exchange) -> Option<i64> {
+    if !exchange.state.is_final() {
+        return None;
+    }
+    let recorded = match (&exchange.lasting, exchange.state) {
+        (Some(lasting), _) => lasting.ended,
+        (None, ExchangeState::Replied) => exchange.reply.as_ref().map(|reply| reply.at),
+        (None, ExchangeState::Expired) => exchange.expires,
+        (None, _) => None,
+    };
+    Some(recorded.unwrap_or(exchange.created))
+}
+
+/// The time `filters` asks for exchanges to have ended after, if any.
+fn ended_after(filters: &Filters) -> Result<Option<i64>, Failure> {
+    filters
+        .ended_after
+        .as_deref()
+        .map(|time| {
+            super::ongoing::situation::time("ended_after", time)
+                .map_err(|reason| Failure::new(StatusCode::BAD_REQUEST, reason))
+        })
+        .transpose()
 }
 
 /// The state `filters` asks for, if any.
@@ -97,6 +131,7 @@ async fn listed(
     filters: &Filters,
 ) -> Result<Vec<serde_json::Value>, Failure> {
     let read = records::read_ids(&app.store, viewer).await?;
+    let ended_after = ended_after(filters)?;
     // Retention bounds what the server keeps, so the list is every exchange
     // it keeps unless the caller asks for fewer.
     let limit = filters.limit.unwrap_or(usize::MAX);
@@ -113,7 +148,11 @@ async fn listed(
             && filters.read.is_none_or(|wanted| wanted == is_read)
             && filters
                 .question
-                .is_none_or(|wanted| wanted == exchange.message.is_question());
+                .is_none_or(|wanted| wanted == exchange.message.is_question())
+            && filters
+                .ongoing
+                .is_none_or(|wanted| wanted == exchange.lasting.is_some())
+            && ended_after.is_none_or(|after| ended_at(&exchange).is_none_or(|at| at > after));
         if wanted {
             let mut view = view(app, &exchange, viewer).await?;
             if is_recipient(app, &exchange, viewer).await? {

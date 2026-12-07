@@ -33,6 +33,10 @@ import sh.transom.sync.Store
  * place, since each is posted to alert only once, except for an urgent exchange's repeat, which
  * alerts again.
  *
+ * An ongoing exchange's revisions sound only when the server says one does, by a higher `alerted`
+ * than the revision the phone last sounded for. Every other revision, and the exchange's end,
+ * redraws its notification only while Android shows it.
+ *
  * Each notification is tagged with its exchange's id, except that a message replacing an earlier
  * one with the same key, while Android still shows the earlier one, takes over its tag, so the
  * sender's alert and its resolution are one notification. A replacement of low urgency or less
@@ -164,17 +168,21 @@ class Notifier(
             val takeover = if (row == null) takenOver(shown.entry, rows) else null
             val tag = row?.posted ?: takeover ?: id
             val repeated = row != null && shown is Shown.Asking && exchange.repeats > row.repeats
-            if (posted[id] != shown) {
-                // A notification this process has posted already is updated in place, which
-                // makes no sound since each alerts only once. One it has not, but which was
-                // posted before, as before a restart, is posted again without one.
+            val sounding = row != null && exchange.alerted > row.alerted
+            val revised = row != null && exchange.revision > row.revision
+            if (posted[id] != shown && redraws(id, row, tag, sounding || repeated)) {
+                // A notification posted before is posted again without a sound, whether this
+                // process updates it in place or posts it again after a restart. A revision that
+                // sounds alerts again, as a repeat does.
                 val alert =
                     when {
-                        repeated -> Alert.AGAIN
+                        repeated || sounding -> Alert.AGAIN
                         takeover != null && exchange.message.urgency <= Urgency.LOW -> Alert.QUIET
                         takeover != null -> Alert.AGAIN
-                        row != null && id !in posted -> Alert.QUIET
-                        exchange.created.isBefore(since) -> Alert.QUIET
+                        row != null -> Alert.QUIET
+                        // The sound was made before notifying began, though the exchange changed
+                        // since.
+                        exchange.alertedAt.isBefore(since) -> Alert.QUIET
                         else -> Alert.ONCE
                     }
                 val notification = posting.notification(shown, alert, now)
@@ -186,8 +194,9 @@ class Notifier(
                 posted[id] = shown
                 tags[id] = tag
             }
-            if (row == null || repeated) {
-                notified.put(Notified(id, row?.answer, tag.takeIf { it != id }, exchange.repeats))
+            if (row == null || repeated || sounding || revised) {
+                val kept = Notified(id, row?.answer, tag.takeIf { it != id }, exchange.repeats)
+                notified.put(kept.copy(alerted = exchange.alerted, revision = exchange.revision))
             }
         }
         val held = inbox.entries.filter { it.awaitsItsReplacement(replaced) }.map { it.exchange.id }
@@ -204,6 +213,17 @@ class Notifier(
             launch { clear(tag) }
         }
     }
+
+    /**
+     * Whether exchange [id]'s notification under [tag] is posted now. A first notification is, and
+     * so is one that [sounds]. A process that has posted nothing for the exchange yet posts it
+     * again, whatever changed: the phone restarted, and Android shows none of an app's
+     * notifications after that, while one the person dismissed is read and wanted no more. Any
+     * other change redraws a notification only while Android still shows it, so a quiet revision,
+     * or the end of an ongoing exchange, never brings back one that went while this process ran.
+     */
+    private fun redraws(id: String, row: Notified?, tag: String, sounds: Boolean): Boolean =
+        row == null || sounds || id !in posted || showing(tag) != null
 
     /**
      * The tag of the notification [entry] takes over: the one of the exchange it replaces, while

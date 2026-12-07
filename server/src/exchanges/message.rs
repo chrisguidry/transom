@@ -109,6 +109,32 @@ pub(crate) struct Choice {
     pub(crate) description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) id: Option<String>,
+    /// On an ongoing message, how long a reply with this choice holds,
+    /// such as 1h, before the question waits again.
+    #[serde(
+        rename = "for",
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "seconds"
+    )]
+    #[schemars(with = "Option<super::fields::TtlDocument>")]
+    pub(crate) lasts: Option<u64>,
+}
+
+/// A number of seconds, or a duration such as `1h`, as `ttl` takes them.
+fn seconds<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Given {
+        Seconds(u64),
+        Duration(String),
+    }
+    match Given::deserialize(deserializer)? {
+        Given::Seconds(seconds) => Ok(Some(seconds)),
+        Given::Duration(duration) => super::fields::ttl(&duration)
+            .map(Some)
+            .map_err(serde::de::Error::custom),
+    }
 }
 
 impl Choice {
@@ -189,6 +215,9 @@ impl Message {
             if !keys.insert(choice.key()) {
                 return Err(format!("two choices are both {:?}", choice.key()));
             }
+            if choice.lasts == Some(0) {
+                return Err("a choice's for must be at least one second".to_owned());
+            }
         }
         if self.ttl == Some(0) {
             return Err("ttl must be at least one second".to_owned());
@@ -242,6 +271,7 @@ mod tests {
             label: label.to_owned(),
             description: None,
             id: id.map(str::to_owned),
+            lasts: None,
         }
     }
 

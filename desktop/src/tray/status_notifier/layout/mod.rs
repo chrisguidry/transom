@@ -22,6 +22,7 @@ enum Key {
     Reply(String),
     Open(String),
     More,
+    OngoingHeading,
     UnsentHeading,
     /// An unsent answer, by its place among them.
     Unsent(usize),
@@ -150,6 +151,13 @@ impl Ids {
         }
         if menu.more > 0 {
             items.push(self.says(Key::More, &format!("and {} more", menu.more)));
+        }
+        if !menu.ongoing.is_empty() {
+            items.push(self.separator(Key::OngoingHeading));
+            items.push(self.says(Key::OngoingHeading, "Ongoing"));
+            for situation in &menu.ongoing {
+                items.push(self.question(situation));
+            }
         }
         if !menu.unsent.is_empty() {
             items.push(self.separator(Key::UnsentHeading));

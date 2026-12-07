@@ -8,14 +8,36 @@
     <h1>@{{ name }}</h1>
     {% if inbox.is_empty() %}
     <p class="muted">Nothing here yet. Messages sent to @{{ name }} show up here.</p>
-    {% else if inbox.waiting.is_empty() && inbox.unread.is_empty() %}
-    <p class="muted caught-up">You're all caught up.</p>
+    {% else if inbox.caught_up() %}
+    <p class="muted caught-up">You're all caught up.{% if inbox.going_on == 1 %} 1 thing is still going on.{% else if inbox.going_on > 1 %} {{ inbox.going_on }} things are still going on.{% endif %}</p>
     {% endif %}
     {% if !inbox.waiting.is_empty() %}
     <h2 id="waiting">Waiting on you · {{ inbox.waiting.len() }}</h2>
     <ul class="exchanges" aria-labelledby="waiting">
       {% for row in inbox.waiting %}{% include "card.html" %}{% endfor %}
     </ul>
+    {% endif %}
+    {% if !inbox.ongoing.is_empty() %}
+    <div class="section-head">
+      <h2 id="ongoing">Ongoing · {{ inbox.going_on }}</h2>
+      {% if !ongoing_ids.is_empty() %}
+      <form class="mark-all" hx-post="/@{{ reader }}/read" hx-swap="none" data-undo>
+        {% for id in ongoing_ids %}<input type="hidden" name="exchanges" value="{{ id }}">{% endfor %}
+        <button type="submit">Mark all read</button>
+      </form>
+      {% endif %}
+    </div>
+    <ul class="exchanges" aria-labelledby="ongoing">
+      {% for row in inbox.ongoing %}{% include "ongoing.html" %}{% endfor %}
+    </ul>
+    {% if !inbox.more_ongoing.is_empty() %}
+    <details class="older">
+      <summary>Show {{ inbox.more_ongoing.len() }} more ongoing</summary>
+      <ul class="exchanges" aria-label="More ongoing">
+        {% for row in inbox.more_ongoing %}{% include "ongoing.html" %}{% endfor %}
+      </ul>
+    </details>
+    {% endif %}
     {% endif %}
     {% if !inbox.unread.is_empty() %}
     <div class="section-head">

@@ -161,6 +161,11 @@ impl Notifier for Freedesktop {
     async fn show(&self, notification: Notification) {
         let replaces = {
             let mut showing = self.showing.lock().expect("the lock is never poisoned");
+            // Any NotificationClosed stops tracking a tag, so a redraw of
+            // one the person dismissed, or the server closed, does nothing.
+            if notification.redraw && !showing.ids.contains_key(&notification.tag) {
+                return;
+            }
             let earlier = notification
                 .replaces
                 .as_ref()
@@ -212,6 +217,14 @@ impl Notifier for Freedesktop {
             )
             .await;
         match posted {
+            // A redraw replaces a notification in place, under the same
+            // id. A new id means the desktop closed the one it replaces
+            // before this call reached it, whether or not its
+            // NotificationClosed was heard yet, so the redraw is taken
+            // down again and the close is left to report itself.
+            Ok(id) if notification.redraw && replaces != Some(id) => {
+                let _ = self.proxy.close_notification(id).await;
+            }
             Ok(id) => {
                 let mut showing = self.showing.lock().expect("the lock is never poisoned");
                 showing.ids.insert(notification.tag, id);

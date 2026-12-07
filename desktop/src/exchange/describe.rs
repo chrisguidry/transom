@@ -8,6 +8,9 @@ use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use super::{Exchange, Reply, State};
 use crate::inbox::{Entry, Sending};
 
+mod ongoing;
+pub use ongoing::{ending, lasting, rose, today, unreported};
+
 const TITLE_LENGTH: usize = 80;
 const EXCERPT_LENGTH: usize = 120;
 
@@ -166,9 +169,8 @@ pub fn standing(entry: &Entry, me: &str) -> Option<String> {
         return Some(lost(exchange, lost_reply, winner));
     }
     match exchange.state {
-        State::Open => {
-            (exchange.from == me && exchange.question).then(|| "Waiting for an answer".to_owned())
-        }
+        State::Open => (exchange.from == me && exchange.question && !exchange.ongoing)
+            .then(|| "Waiting for an answer".to_owned()),
         State::Pending => Some("Waiting to be accepted".to_owned()),
         State::Replied => Some(exchange.reply.as_ref().map_or_else(
             || "Answered".to_owned(),
@@ -185,7 +187,7 @@ pub fn standing(entry: &Entry, me: &str) -> Option<String> {
         State::Withdrawn => Some("Withdrawn".to_owned()),
         State::Declined => Some("Declined".to_owned()),
         State::Replaced => Some("Replaced by a newer message".to_owned()),
-        State::Ended => Some("Ended".to_owned()),
+        State::Ended => Some(ending(exchange).unwrap_or_else(|| "Ended".to_owned())),
         State::Unknown => Some("Closed".to_owned()),
     }
 }
@@ -214,6 +216,27 @@ pub fn meta(entry: &Entry, me: &str) -> String {
     parts.join(" · ")
 }
 
+/// A row's line under its title, as `meta` says it, and for an ongoing
+/// exchange how long it has gone on, when it rose to urgent, and how many
+/// of its key's `episodes` started today: `Alertmanager · for 40m · rose
+/// to urgent 2m ago · 3rd time today`.
+pub fn row_meta(
+    entry: &Entry,
+    me: &str,
+    now: Timestamp,
+    zone: &TimeZone,
+    episodes: usize,
+) -> String {
+    let exchange = &entry.exchange;
+    let mut line = vec![meta(entry, me)];
+    line.extend(lasting(exchange, now, zone));
+    line.extend(rose(exchange, now));
+    if exchange.ongoing {
+        line.extend(today(episodes, exchange.going_on()));
+    }
+    line.join(" · ")
+}
+
 /// Where an exchange stands on its own page, which shows the reply
 /// itself, so a reply is only `Answered` there.
 pub fn standing_on_page(entry: &Entry) -> Option<String> {
@@ -237,13 +260,32 @@ pub fn page_meta(entry: &Entry, zone: &TimeZone) -> String {
         "{} to {} · {}",
         party(&exchange.from, exchange.from_name.as_deref()),
         party(&exchange.to, exchange.to_name.as_deref()),
-        in_full(exchange.created, zone),
+        in_full(exchange.started(), zone),
     );
     if let Some(standing) = standing_on_page(entry) {
         line.push_str(" · ");
         line.push_str(&standing);
     }
     line
+}
+
+/// The line an ongoing exchange's page draws under its title while it
+/// goes on: `Going on for 40m · rose to urgent 2m ago`.
+pub fn going_on(exchange: &Exchange, now: Timestamp, zone: &TimeZone) -> Option<String> {
+    let mut line = vec![format!("Going on {}", lasting(exchange, now, zone)?)];
+    line.extend(rose(exchange, now));
+    Some(line.join(" · "))
+}
+
+/// The confirmation an end by hand asks, which names who it ends for:
+/// `End for everyone in @homelab?` for a group, and `End for @chris?`
+/// for one person.
+pub fn end_for(exchange: &Exchange) -> String {
+    if exchange.to_group {
+        format!("End for everyone in {}?", exchange.to)
+    } else {
+        format!("End for {}?", exchange.to)
+    }
 }
 
 #[cfg(test)]

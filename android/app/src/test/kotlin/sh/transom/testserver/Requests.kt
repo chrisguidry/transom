@@ -57,6 +57,13 @@ fun TestServer.send(token: String, to: String, message: String): String =
     field(call("POST", "/@$to", token, message, expected = 201), "id")
 
 /**
+ * Updates the open ongoing exchange that [message], a message as JSON with its `key`, names, as the
+ * holder of [token] who sent it to `@[to]`, and returns the exchange as JSON.
+ */
+fun TestServer.update(token: String, to: String, message: String): String =
+    call("POST", "/@$to", token, message)
+
+/**
  * Makes the group `@[group]` with the holder of [founder]'s token as its first member, and has each
  * of [joining], a name and its token, accept an invitation to it.
  */

@@ -75,7 +75,8 @@ async fn serve(config: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>
             .reached_at(settings.public_url)
             .calling_back_apps_at(settings.app_callbacks)
             .waking_through(settings.wake_gateway)
-            .retaining(settings.retention),
+            .retaining(settings.retention)
+            .leasing_for(settings.ongoing_ttl),
     );
     let pass = tokio::spawn(exchanges::expire(app.clone()));
     if let Some(url) = settings.watchdog_url {

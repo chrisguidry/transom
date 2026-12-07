@@ -7,7 +7,9 @@ mod delivery;
 mod devices;
 mod encryption;
 mod gateway;
+mod priorities;
 mod reading;
+mod revisions;
 mod signing_out;
 mod waking;
 

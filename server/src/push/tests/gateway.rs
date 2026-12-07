@@ -27,7 +27,8 @@ use serde_json::{Value, json};
 /// the gateway's own tests check how it signs in.
 struct Google {
     url: String,
-    woken: Arc<Mutex<Vec<String>>>,
+    /// Each installation ID, with the priority FCM was asked for.
+    woken: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 impl Google {
@@ -49,7 +50,9 @@ impl Google {
                 "/v1/projects/{project}/messages:send",
                 post(move |Json(body): Json<Value>| async move {
                     let token = body["message"]["fid"].as_str().unwrap().to_owned();
-                    recorded.lock().unwrap().push(token.clone());
+                    let priority = body["message"]["android"]["priority"].as_str();
+                    let priority = priority.unwrap().to_owned();
+                    recorded.lock().unwrap().push((token.clone(), priority));
                     answer(&token)
                 }),
             );
@@ -145,7 +148,14 @@ impl Gateway {
 
     /// Each installation ID the gateway sent FCM a wake-up for.
     pub(super) fn woken(&self) -> Vec<String> {
-        self.google.woken.lock().unwrap().clone()
+        let woken = self.google.woken.lock().unwrap();
+        woken.iter().map(|(token, _)| token.clone()).collect()
+    }
+
+    /// The FCM priority of each wake-up the gateway sent, in order.
+    pub(super) fn priorities(&self) -> Vec<String> {
+        let woken = self.google.woken.lock().unwrap();
+        woken.iter().map(|(_, priority)| priority.clone()).collect()
     }
 
     /// Somewhere that answers as no gateway does: Google's stand-in, at a

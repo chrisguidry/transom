@@ -48,6 +48,8 @@ pub enum Command {
         read: bool,
     },
     Withdraw(String),
+    /// End this ongoing exchange for everyone it went to.
+    End(String),
     /// The person has seen that their answer to this exchange was not
     /// used.
     Seen(String),
@@ -255,6 +257,10 @@ impl<N: Notifier, T: Tray> Account<N, T> {
             } => self.reply(exchange, Sending { choice, text }, Origin::Window),
             Command::Mark { exchanges, read } => self.mark(exchanges, read),
             Command::Withdraw(exchange) => self.withdraw(&exchange).await,
+            Command::End(exchange) => {
+                self.outbox.put(Queued::End { exchange });
+                self.deliver();
+            }
             Command::Seen(exchange) => {
                 if self.lost.remove(&exchange).is_some() {
                     self.notifier.withdraw(&format!("lost:{exchange}")).await;
@@ -277,11 +283,20 @@ impl<N: Notifier, T: Tray> Account<N, T> {
         self.preferences.save(&self.places);
     }
 
+    /// Queues `sending` as the reply to `exchange`. A reply to an ongoing
+    /// exchange answers the revision this device holds, which is the one
+    /// its window, notification, and tray drew.
     fn reply(&mut self, exchange: String, sending: Sending, origin: Origin) {
+        let revision = self
+            .exchanges
+            .get(&exchange)
+            .filter(|kept| kept.ongoing)
+            .map(|kept| kept.revision);
         self.outbox.put(Queued::Reply {
             exchange,
             sending,
             origin,
+            revision,
         });
         self.deliver();
     }
@@ -412,13 +427,16 @@ impl<N: Notifier, T: Tray> Account<N, T> {
         }
     }
 
-    /// Keeps `exchange` in place of the copy of it. `GET /exchanges/{id}`
-    /// and a reply's answer give no read state, so the copy's is kept.
+    /// Keeps `exchange` in place of the copy of it, unless the copy is of
+    /// a later revision. `GET /exchanges/{id}` and a reply's answer give
+    /// no read state, so the copy's is kept.
     fn keep(&mut self, mut exchange: Exchange) {
-        if exchange.read.is_none() {
-            exchange.read = self.exchanges.get(&exchange.id).and_then(|kept| kept.read);
+        let kept = self.exchanges.get(&exchange.id);
+        let later = kept.is_none_or(|kept| exchange.supersedes(kept));
+        exchange.read = exchange.read.or(kept.and_then(|kept| kept.read));
+        if later {
+            self.exchanges.insert(exchange.id.clone(), exchange);
         }
-        self.exchanges.insert(exchange.id.clone(), exchange);
     }
 }
 

@@ -1,6 +1,8 @@
 //! Retention: transom deletes an exchange once the `retention` setting has
 //! passed since it ended, or for a notification, since it arrived. An open
 //! question is never deleted for its age; its own time to live bounds it.
+//! Nor is an open ongoing exchange, whatever it asks: its lease bounds it,
+//! and its end schedules its deletion from when it ended.
 //! A notification still open when its deletion comes due expires first, so
 //! its sender hears that it ended, the live feeds say it expired, and
 //! browsers close its notification. It is deleted a minute later.
@@ -63,7 +65,10 @@ impl Retention {
 /// notification once it arrives, which for one held for consent is when it
 /// is let through.
 fn aging(exchange: &Exchange) -> bool {
-    exchange.state.is_final() || (exchange.state == State::Open && !exchange.message.is_question())
+    exchange.state.is_final()
+        || (exchange.state == State::Open
+            && !exchange.message.is_question()
+            && exchange.lasting.is_none())
 }
 
 /// Schedules `exchange`'s deletion when it starts to age, at `now`. A
@@ -89,6 +94,12 @@ pub(super) fn schedule(pipe: &mut redis::Pipeline, app: &App, exchange: &Exchang
 fn aged_from(exchange: &Exchange, now: i64) -> Option<i64> {
     if exchange.state == State::Pending {
         return None;
+    }
+    if let Some(lasting) = &exchange.lasting {
+        return match exchange.state {
+            State::Open | State::Pending => None,
+            _ => Some(lasting.ended.unwrap_or(now)),
+        };
     }
     if !exchange.message.is_question() && exchange.state != State::Declined {
         return Some(exchange.created);
@@ -156,7 +167,10 @@ pub(crate) async fn backfill_once(app: &App) -> Result<(), Failure> {
 /// consent, and the read state of its recipient, the recipient's members,
 /// and every reader the exchange records, which includes members who have
 /// since left. A key whose exchange has no
-/// sender, such as a deleted group's tombstone, is deleted alone.
+/// sender, such as a deleted group's tombstone, is deleted alone. An
+/// ongoing exchange that has not ended keeps its data and loses only the
+/// deletion, which a server that predates ongoing exchanges may have
+/// scheduled for it: its end schedules the one that counts.
 static DELETE: LazyLock<Script> = LazyLock::new(|| {
     Script::new(
         r"
@@ -166,6 +180,10 @@ static DELETE: LazyLock<Script> = LazyLock::new(|| {
             return 0
         end
         if redis.call('ZREM', KEYS[1], id) == 0 then
+            return 0
+        end
+        local lasting = redis.call('HMGET', KEYS[2], 'ongoing', 'state')
+        if lasting[1] == '1' and (lasting[2] == 'open' or lasting[2] == 'pending') then
             return 0
         end
         local fields = redis.call('HGETALL', KEYS[2])
@@ -189,6 +207,21 @@ static DELETE: LazyLock<Script> = LazyLock::new(|| {
         local keyed = exchange['keyed']
         if keyed and redis.call('GET', prefix .. keyed) == id then
             redis.call('DEL', prefix .. keyed)
+        end
+        -- An ongoing key's index goes once it names no open episode and
+        -- its last ended one is this exchange's.
+        local index = exchange['ongoing_index']
+        if index then
+            index = prefix .. index
+            local current = redis.call('HGET', index, 'id')
+            if current == id then
+                redis.call('HDEL', index, 'id')
+                current = false
+            end
+            if not current
+                and redis.call('HGET', index, 'last_ended_started') == exchange['started'] then
+                redis.call('DEL', index)
+            end
         end
         redis.call('LREM', prefix .. 'held:' .. recipient .. ':' .. sender, 0, id)
         readers[#readers + 1] = recipient
@@ -258,6 +291,7 @@ pub(crate) async fn delete_due(app: &App, now: i64) -> Result<usize, Failure> {
     for id in due {
         if let Found::Exchange(mut exchange) = records::load(&app.store, &id).await?
             && exchange.state == State::Open
+            && exchange.lasting.is_none()
         {
             expire(app, &mut exchange, now).await?;
             continue;

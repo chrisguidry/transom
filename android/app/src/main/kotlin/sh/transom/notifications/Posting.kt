@@ -22,6 +22,7 @@ import sh.transom.R
 import sh.transom.exchange.Exchange
 import sh.transom.exchange.Urgency
 import sh.transom.exchange.disposition
+import sh.transom.exchange.howItEnded
 import sh.transom.exchange.notUsed
 import sh.transom.pictures.Badge
 import sh.transom.pictures.Pictures
@@ -74,7 +75,7 @@ internal class Posting(private val context: Context, private val client: Client)
             style.addMessage(
                 NotificationCompat.MessagingStyle.Message(
                         context.getString(R.string.image),
-                        exchange.created.toEpochMilli(),
+                        exchange.updated.toEpochMilli(),
                         sender,
                     )
                     .setData(type, uri),
@@ -86,16 +87,14 @@ internal class Posting(private val context: Context, private val client: Client)
         val text = SpannableStringBuilder(notificationText(exchange.message, markdown))
         if (exchange.message.urgency == Urgency.URGENT && shown is Shown.Asking) {
             val rang = exchange.repeats + 1
-            text.append('\n')
-            text.append(
-                context.resources.getQuantityString(R.plurals.rang, RINGS, rang, RINGS),
-                StyleSpan(Typeface.ITALIC),
-                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
-            )
+            text.italicLine(context.resources.getQuantityString(R.plurals.rang, RINGS, rang, RINGS))
         }
-        style.addMessage(text, exchange.created.toEpochMilli(), sender)
+        // An ongoing exchange that ended says how, in the words its row in the inbox says it.
+        if (shown is Shown.Ended) exchange.howItEnded?.let { text.italicLine(it) }
+        style.addMessage(text, exchange.updated.toEpochMilli(), sender)
         when (shown) {
-            is Shown.Asking -> {}
+            is Shown.Asking,
+            is Shown.Ended -> {}
             is Shown.Sent -> style.addMessage(shown.said, now.toEpochMilli(), null as Person?)
             is Shown.Lost -> lost(style, shown)
         }
@@ -109,7 +108,7 @@ internal class Posting(private val context: Context, private val client: Client)
                     if (urgent) NotificationCompat.CATEGORY_ALARM
                     else NotificationCompat.CATEGORY_MESSAGE,
                 )
-                .setWhen(exchange.created.toEpochMilli())
+                .setWhen(exchange.updated.toEpochMilli())
                 .setShowWhen(true)
                 .setOnlyAlertOnce(alert != Alert.AGAIN)
                 .setSilent(alert == Alert.QUIET || shown !is Shown.Asking)
@@ -117,9 +116,13 @@ internal class Posting(private val context: Context, private val client: Client)
                 .setAllowSystemGeneratedContextualActions(false)
                 .setContentIntent(open(exchange.id))
                 .setDeleteIntent(broadcast(NotificationReceiver.DISMISS, exchange.id))
-        exchange.expires?.let {
-            builder.setTimeoutAfter((it.toEpochMilli() - now.toEpochMilli()).coerceAtLeast(1))
-        }
+        // An ongoing exchange's deadline is a lease that each update renews, so the notification
+        // stays until the exchange ends rather than timing out while the situation goes on.
+        exchange.expires
+            ?.takeUnless { exchange.ongoing }
+            ?.let {
+                builder.setTimeoutAfter((it.toEpochMilli() - now.toEpochMilli()).coerceAtLeast(1))
+            }
         // The full-screen page shows only as the notification alerts, and only where the person
         // allows it; otherwise Android shows the notification as a heads-up, as for high urgency.
         val alerting = urgent && shown is Shown.Asking && alert != Alert.QUIET
@@ -213,6 +216,12 @@ internal class Posting(private val context: Context, private val client: Client)
             .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
             .setShowsUserInterface(false)
             .build()
+    }
+
+    /** Ends the text with [line], on a line of its own, in italics. */
+    private fun SpannableStringBuilder.italicLine(line: String) {
+        append('\n')
+        append(line, StyleSpan(Typeface.ITALIC), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
     }
 
     private fun action(label: String, intent: PendingIntent, unlocked: Boolean = true) =

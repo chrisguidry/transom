@@ -14,6 +14,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import sh.transom.notifications.Notified
 
 /** A phone that has the database of the version before opens it as this one. */
 @RunWith(RobolectricTestRunner::class)
@@ -22,9 +23,10 @@ class MigrationTest {
 
     /**
      * Makes the phone's database as [version] of the app made it, from the schema Room wrote for
-     * that version, holding a reply to the exchange `asked` that waits to be sent.
+     * that version, holding a reply to the exchange `asked` that waits to be sent, and the rows of
+     * [more], each an `INSERT`.
      */
-    private fun databaseOf(version: Int) {
+    private fun databaseOf(version: Int, vararg more: String) {
         val schema =
             Json.parseToJsonElement(File(SCHEMAS, "$version.json").readText())
                 .jsonObject
@@ -42,6 +44,7 @@ class MigrationTest {
                 database.execSQL(query.jsonPrimitive.content)
             }
             database.execSQL("INSERT INTO queued_replies VALUES ('asked', 'hold', NULL, 'token')")
+            more.forEach(database::execSQL)
             database.version = version
         }
     }
@@ -57,6 +60,25 @@ class MigrationTest {
             listOf(Sending("hold", null), Sending("deploy", null)),
             listOf(entry?.sending, entry?.lost),
         )
+        database.close()
+    }
+
+    @Test
+    fun version4KeepsItsNotificationsAtTheFirstRevisionAndTakesAnEnd() = runBlocking {
+        databaseOf(4, "INSERT INTO notified (exchange, repeats) VALUES ('asked', 2)")
+        val database = SyncDatabase.open(context)
+        database.copies().replace(listOf(exchange("asked")))
+        Outbox(Store(database)) {}.end("asked")
+        val entry = Store(database).exchange("asked").first()
+        assertEquals(
+            listOf<Any?>(Sending("hold", null), true),
+            listOf(entry?.sending, entry?.ending),
+        )
+        assertEquals(
+            Notified("asked", repeats = 2, alerted = 1, revision = 1),
+            database.notified().find("asked"),
+        )
+        assertEquals(listOf<Int?>(null), database.queue().replies().map { it.revision })
         database.close()
     }
 

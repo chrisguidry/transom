@@ -80,7 +80,8 @@ fun Instant.inFull(twentyFourHours: Boolean, zone: ZoneId = ZoneId.systemDefault
  * Who [this] entry is from and where it stands, in words, as [name] reads it and the web's inbox
  * says it: `Alertmanager`, `Claude · You answered: Restart`, or `To Claude · Waiting for an
  * answer`. An open exchange says nothing of its state, since its section already does. An answer
- * this phone has not sent yet, and one that was not used, come before the exchange's own state.
+ * this phone has not sent yet, an end it has not sent yet, and an answer that was not used come
+ * before the exchange's own state. An ongoing exchange that ended says how, as [howItEnded] does.
  */
 fun InboxEntry.meta(name: String): String {
     val me = "@$name"
@@ -100,7 +101,9 @@ private fun InboxEntry.standing(me: String): String? {
     sending?.let {
         return exchange.unsent(it)
     }
+    if (ending) return ENDING
     val reply = exchange.reply
+    if (lost != null && lost.changed) return exchange.changedFirst(lost)
     if (lost != null && reply != null) return exchange.notUsed(lost, reply)
     return when (exchange.state) {
         State.OPEN ->
@@ -111,10 +114,13 @@ private fun InboxEntry.standing(me: String): String? {
         State.WITHDRAWN -> "Withdrawn"
         State.DECLINED -> "Declined"
         State.REPLACED -> "Replaced by a newer message"
-        State.ENDED -> "Ended"
+        State.ENDED -> exchange.howItEnded ?: "Ended"
         State.UNKNOWN -> "Closed"
     }
 }
+
+/** An end this phone has queued, in words. */
+private const val ENDING = "Ending, not sent yet"
 
 /** Who answered and what. */
 private fun InboxEntry.answered(reply: Reply, me: String): String {
@@ -143,12 +149,26 @@ fun Exchange.notUsed(mine: Sending, winner: Reply): String {
 }
 
 /**
+ * [mine], a reply this phone sent to a revision its sender then replaced, in words: `Your answer,
+ * Silence 1h, was not used: the message changed first; answer again`.
+ */
+fun Exchange.changedFirst(mine: Sending): String =
+    "Your answer, ${said(mine.choice, mine.text)}, was not used: the message changed first; " +
+        "answer again"
+
+/**
  * `Alertmanager (@alertmanager) to Chris (@chris) · Thu, Nov 5 at 12:29 PM`, as the web's exchange
- * page begins, with where it stands in words once it is no longer open. With [onGroup], the
- * recipient is a group, and its name is a link that calls it.
+ * page begins, with where it stands in words once it is no longer open. The time is when the
+ * situation started, for an ongoing exchange, and an open one says how long it has gone on. With
+ * [onGroup], the recipient is a group, and its name is a link that calls it.
  */
 @Composable
-fun ExchangeMeta(entry: InboxEntry, onGroup: (() -> Unit)?, modifier: Modifier = Modifier) {
+fun ExchangeMeta(
+    entry: InboxEntry,
+    onGroup: (() -> Unit)?,
+    now: Instant,
+    modifier: Modifier = Modifier,
+) {
     val exchange = entry.exchange
     val link = TextLinkStyles(SpanStyle(MaterialTheme.colorScheme.primary))
     val twentyFourHours = android.text.format.DateFormat.is24HourFormat(LocalContext.current)
@@ -159,7 +179,8 @@ fun ExchangeMeta(entry: InboxEntry, onGroup: (() -> Unit)?, modifier: Modifier =
             val to = party(exchange.to, exchange.toName)
             if (onGroup == null) append(to)
             else withLink(LinkAnnotation.Clickable(exchange.to, link) { onGroup() }) { append(to) }
-            append(" · ${exchange.created.inFull(twentyFourHours)}")
+            append(" · ${exchange.started.inFull(twentyFourHours)}")
+            exchange.lasting(now, twentyFourHours, ZoneId.systemDefault())?.let { append(" · $it") }
             entry.copy(sending = null, lost = null).standingOnPage()?.let { append(" · $it") }
         },
         modifier,

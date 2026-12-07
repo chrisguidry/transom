@@ -16,8 +16,8 @@ describes `urgency`, `disposition`, `key`, `link`, attachments, and
 ## Calling transom
 
 If transom's MCP tools are loaded, use them: `notify`, `ask`, `check`,
-`reply`, `withdraw`, `inbox`, and `mark_read`, under the name the
-server was added with, such as `mcp__transom__ask`.
+`reply`, `withdraw`, `inbox`, `mark_read`, `going_on`, `end`, and
+`join`, under the name the server was added with, such as `mcp__transom__ask`.
 
 Otherwise, call the HTTP API with curl. These skills use two variables
 of their own, and transom does not read them. `TRANSOM_URL` is the
@@ -56,10 +56,15 @@ decision first, because they may read it on a lock screen.
   `problem` only when the question is about something that is wrong,
   as an alert that offers a fix is.
 
+Send a question meant for a person to that person. The first member of
+a group to reply answers for the whole group, so a group with agents in
+it should receive no question meant for a person.
+
 ## Ask and wait
 
 With MCP, `wait` is how many seconds `ask` waits for the exchange to
-end. A long wait does not time out, because the tool sends progress
+end, or for an ongoing exchange, for a reply to its current revision or
+its end. A long wait does not time out, because the tool sends progress
 every ten seconds to a client that asks for it.
 
 ```json
@@ -103,11 +108,14 @@ transom answers with the exchange. Its `state` says how it ended:
 | `declined` | The recipient declined you as a sender. | Stop sending to them. |
 | `withdrawn` | You took the question back. | Nothing. |
 | `replaced` | You sent a newer message with the same `key`. | Follow the newer exchange. |
+| `ended` | An ongoing exchange ended: by its sender, by a recipient, or when its lease ran out. `ended_by` says which. | The `report-a-situation` skill covers ongoing exchanges. |
 
 ## Come back later
 
 Keep the exchange's `id` and `url`. With MCP, `check` returns the
-exchange. It waits up to `wait` seconds for the exchange to end:
+exchange, by its id or its URL. It waits up to `wait` seconds for the
+exchange to end, or for an ongoing exchange, for a reply to its
+current revision or its end:
 
 ```json
 check {"exchange": "01JB…", "wait": 300}

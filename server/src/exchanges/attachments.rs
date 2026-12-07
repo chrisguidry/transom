@@ -3,18 +3,22 @@
 //! `/exchanges/{id}/attachments/{name}`, to whoever may see the exchange.
 //!
 //! - `attachments:{id}`, a hash of an exchange's attachments, by name, to
-//!   their bytes. The message lists each one's name, type, and size.
+//!   their bytes. The message lists each one's name, type, and size. An
+//!   ongoing exchange keeps only its current revision's, and their URLs
+//!   name that revision as `?revision={n}`, since each is served as
+//!   immutable: a URL of an earlier revision answers `404`. A URL that
+//!   names no revision is served as it stands now, and not kept.
 
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE};
 use axum::http::{HeaderName, StatusCode};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
-use redis::AsyncCommands;
 use serde::{Deserialize, Serialize};
 
+use super::records;
 use crate::app::{App, Failure};
 use crate::identities::caller;
 use crate::signin::Verified;
@@ -153,11 +157,18 @@ pub(crate) fn store(pipe: &mut redis::Pipeline, app: &App, id: &str, attachments
     pipe.hset_multiple(app.store.key(&key(id)), &items);
 }
 
+/// The revision an attachment's URL names.
+#[derive(Deserialize)]
+pub(crate) struct Revision {
+    revision: Option<u64>,
+}
+
 /// Serves one attachment, to whoever may see its exchange. The image is
 /// sandboxed, so opening it alone can run nothing.
 pub(crate) async fn serve(
     State(app): State<Arc<App>>,
     Path((id, name)): Path<(String, String)>,
+    Query(Revision { revision }): Query<Revision>,
     verified: Verified,
 ) -> Result<Response, Failure> {
     let viewer = caller(&app, &verified).await?;
@@ -168,22 +179,37 @@ pub(crate) async fn serve(
             format!("exchange {id} has no {name}"),
         )
     };
+    // Only a URL that names its revision never changes what it serves.
+    let caching = if revision.is_none() && exchange.lasting.is_some() {
+        "private, no-cache"
+    } else {
+        "private, max-age=31536000, immutable"
+    };
     let attached = exchange
         .message
         .attachments
         .iter()
         .find(|attached| attached.name == name)
         .ok_or_else(missing)?;
+    // The bytes and the revision they belong to are read in one step, so
+    // a change that lands after the exchange was read is noticed rather
+    // than serving the next revision's bytes as this one's for good.
     let mut connection = app.store.connection().await?;
-    let bytes: Option<Vec<u8>> = connection.hget(app.store.key(&key(&id)), &name).await?;
+    let (bytes, stored): (Option<Vec<u8>>, Option<u64>) = redis::pipe()
+        .atomic()
+        .hget(app.store.key(&key(&id)), &name)
+        .hget(app.store.key(&records::key(&id)), "revision")
+        .query_async(&mut connection)
+        .await?;
+    let current = stored.unwrap_or_else(|| exchange.revision());
+    if revision.is_some_and(|revision| revision != current || revision != exchange.revision()) {
+        return Err(missing());
+    }
     let bytes = bytes.ok_or_else(missing)?;
     Ok((
         [
             (CONTENT_TYPE, attached.content_type.clone()),
-            (
-                CACHE_CONTROL,
-                "private, max-age=31536000, immutable".to_owned(),
-            ),
+            (CACHE_CONTROL, caching.to_owned()),
             (CONTENT_DISPOSITION, format!("inline; filename=\"{name}\"")),
             (
                 HeaderName::from_static("content-security-policy"),

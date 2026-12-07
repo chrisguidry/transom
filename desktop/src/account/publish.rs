@@ -26,6 +26,7 @@ impl<N: Notifier, T: Tray> Account<N, T> {
                     read,
                     sending,
                     lost: self.lost.get(&exchange.id).cloned(),
+                    ending: self.outbox.ending(&exchange.id),
                 }
             })
             .collect()

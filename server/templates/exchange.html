@@ -16,6 +16,9 @@
       </span>
       <p class="meta">{{ from.name }}{% if from.named %} <span class="handle">({{ from.handle }})</span>{% endif %} to {{ to.name }}{% if to.named %} <span class="handle">({{ to.handle }})</span>{% endif %} · <time class="long" datetime="{{ when.iso }}">{{ when.text }}</time>{% if let Some(standing) = standing %} · <span class="standing">{{ standing }}</span>{% endif %}</p>
     </div>
+    {% if let Some(situation) = situation %}
+    <p class="meta situation">{% if let Some(span) = situation.span %}Ongoing <time class="{{ span.class }}" datetime="{{ span.iso }}">{{ span.text }}</time>{% endif %}{% if let Some(ending) = situation.ending %}<span class="ending{% if ending.fire %} fire{% endif %}">{{ ending.text }}</span>{% endif %}{% if let Some(rose) = situation.rose %} · <span class="tag urgent">Urgent</span> <span class="rose">rose to urgent <time class="ago" datetime="{{ rose.iso }}">{{ rose.relative }}</time></span>{% endif %}{% if let Some(updated) = updated %} · Updated <time class="long" datetime="{{ updated.iso }}">{{ updated.text }}</time>{% endif %}</p>
+    {% endif %}
     <h1>{{ summary }}</h1>
     {% if !body.is_empty() %}<div class="body">{{ body|safe }}</div>{% endif %}
     {% if !images.is_empty() %}
@@ -36,6 +39,7 @@
     </section>
     {% else if can_reply %}
     <form class="answer" hx-put="/exchanges/{{ id }}/reply" hx-swap="none">
+      {% if let Some(revision) = revision %}<input type="hidden" name="revision" value="{{ revision }}">{% endif %}
       {% if !choices.is_empty() %}
       <div class="choices">
         {% for choice in choices %}
@@ -54,8 +58,22 @@
       <button type="submit" class="{% if choices.is_empty() %}primary{% else %}quiet{% endif %}" data-needs-text disabled>Reply</button>
     </form>
     {% endif %}
-    {% if can_withdraw %}
-    <button class="quiet" hx-delete="/exchanges/{{ id }}/message" hx-swap="none">Withdraw</button>
+    {% if can_withdraw || end_for.is_some() %}
+    <div class="actions">
+      {# Ending asks first, in place, and names whom it ends for, since the
+         server cannot take an end back. transom.js shows and hides it. #}
+      {% if let Some(end_for) = end_for %}
+      <button type="button" class="quiet" data-end-ask>End</button>
+      <span class="end-confirm" role="group" aria-label="{{ end_for }}" hidden>
+        <span>{{ end_for }}</span>
+        <button type="button" class="danger" hx-post="/exchanges/{{ id }}/end" hx-swap="none" data-end>End</button>
+        <button type="button" class="quiet" data-end-cancel>Cancel</button>
+      </span>
+      {% endif %}
+      {% if can_withdraw %}
+      <button class="quiet" hx-delete="/exchanges/{{ id }}/message" hx-swap="none"{% if end_for.is_some() %} title="For a message sent in error"{% endif %}>Withdraw</button>
+      {% endif %}
+    </div>
     {% endif %}
 </article>
 {% endblock %}

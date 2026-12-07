@@ -36,6 +36,7 @@ use serde_json::json;
 
 use crate::app::{App, Failure};
 use crate::signin::Verified;
+pub(crate) use members::join;
 use names::Name;
 use records::{Claim, Identity, Kind, Lookup};
 
@@ -114,6 +115,14 @@ fn view(app: &App, status: StatusCode, identity: &Identity, webhook: Option<&str
     let body = Json(body);
     let location = format!("/@{}", identity.name);
     (status, [(LOCATION, location)], body).into_response()
+}
+
+/// The handle a former name's redirect names, such as `@guid.foo`, for a
+/// caller that cannot follow the redirect, such as an MCP tool.
+pub(crate) fn moved_to(redirect: &Response) -> String {
+    let location = redirect.headers().get(LOCATION);
+    let path = location.map_or("", |value| value.to_str().unwrap_or_default());
+    path.trim_start_matches('/').to_owned()
 }
 
 fn redirect(identity: &Identity) -> Response {

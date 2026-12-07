@@ -20,7 +20,8 @@ async fn strangers() -> (TestApp, String, String) {
 #[tokio::test]
 async fn a_strangers_first_message_is_held_while_transom_asks() {
     let (app, sender, recipient) = strangers().await;
-    let (status, held) = send(&app, &sender, "/@chris", &[], "Milk is low").await;
+    let asking = [("prompt", "")];
+    let (status, held) = send(&app, &sender, "/@chris", &asking, "Milk is low").await;
     assert_eq!(
         (status, held["state"].as_str()),
         (StatusCode::CREATED, Some("pending"))
@@ -177,7 +178,7 @@ async fn members_routes_refuse_what_they_cannot_do() {
     let cases = [
         (
             "PUT",
-            "/@household/members/@spouse",
+            "/@household/members/@chris",
             &spouse,
             StatusCode::FORBIDDEN,
         ),
@@ -335,4 +336,18 @@ async fn the_feed_announces_a_deleted_groups_exchanges_as_gone() {
         (seen[0].0.as_str(), seen[0].1["id"].as_str()),
         ("gone", Some(id.as_str()))
     );
+}
+
+#[tokio::test]
+async fn a_held_question_let_through_still_expires_at_its_ttl() {
+    let (app, sender, recipient) = strangers().await;
+    let asking = [("prompt", ""), ("ttl", "60")];
+    let (_, held) = send(&app, &sender, "/@chris", &asking, "Milk?").await;
+    decide(&app, &recipient, "chris", "allow").await;
+    let later = crate::exchanges::records::now() + 61_000;
+    crate::exchanges::expiry::expire_due(&app.app, later)
+        .await
+        .unwrap();
+    let path = format!("/exchanges/{}", held["id"].as_str().unwrap());
+    assert_eq!(get(&app, &sender, &path).await.1["state"], "expired");
 }

@@ -69,7 +69,8 @@ docker run -p 8080:8080 -v "$PWD/transom.yaml:/transom.yaml:ro" \
 | `redis_prefix` | `transom` | The start of every key transom writes, so transom can share a Redis. |
 | `public_url` | the request's host | The URL people reach transom at. Browser sign-in sends the issuer back to it. |
 | `issuers` | none | The trusted issuers, by name. See below. |
-| `retention` | `2d` | How long transom keeps an exchange after it ends, or a notification after it arrives, before it deletes it: seconds, or a duration such as `36h`. An open question is kept until it ends. |
+| `retention` | `2d` | How long transom keeps an exchange after it ends, or a notification after it arrives, before it deletes it: seconds, or a duration such as `36h`. An open question and an open ongoing exchange are kept until they end. |
+| `ongoing_ttl` | `7d` | The lease of an ongoing exchange whose send gives neither `ttl` nor `until`: how long it stays open after its latest send before it ends with no end reported. Seconds, or a duration such as `3d`. |
 | `watchdog_url` | none | A URL that transom sends a `GET` to every `watchdog_interval` while it can reach Redis, for a dead man's switch such as a [healthchecks.io](https://healthchecks.io/) check. |
 | `watchdog_interval` | `10m` | How often transom sends that `GET`. |
 | `metrics_listen` | none | Where transom serves [Prometheus](https://prometheus.io/) metrics. The [`troubleshoot`](../troubleshoot/SKILL.md) skill covers them. |

@@ -345,3 +345,25 @@ async fn an_installed_app_names_no_icon_directory() {
     assert_eq!(icons, [""; 0]);
     assert_eq!(text(&host, "IconThemePath").await, "");
 }
+
+#[tokio::test]
+async fn something_urgent_going_on_turns_the_icon_to_its_full_color_one() {
+    let session = session().await;
+    let mut signals = session.host.signals().await.unwrap();
+    let urgent = Menu {
+        situations: crate::tray::Situations::Urgent,
+        ..signed_in()
+    };
+    session.tray.show(urgent).await;
+    assert_eq!(heard(&mut signals).await.0, "NewIcon");
+    assert_eq!(heard(&mut signals).await.0, "NewAttentionIcon");
+    assert_eq!(heard(&mut signals).await.0, "NewStatus");
+    assert_eq!(text(&session.host, "IconName").await, "sh.transom-urgent");
+    assert_eq!(
+        text(&session.host, "AttentionIconName").await,
+        "sh.transom-urgent"
+    );
+    assert_eq!(text(&session.host, "Status").await, "NeedsAttention");
+    session.tray.show(signed_in()).await;
+    assert_eq!(text(&session.host, "IconName").await, "sh.transom-symbolic");
+}

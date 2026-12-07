@@ -103,3 +103,11 @@ row:hover .entry-row .mark-read, row:focus-within .entry-row .mark-read { opacit
 .qr { border-radius: 4px; }
 .problem-text { color: var(--fire); }
 .banner-quiet { background: var(--soft); color: var(--muted); padding: 0.4rem 1.25rem; font-size: 0.875rem; }
+
+/* An ongoing situation: the tag of one that rose to urgent, the line of
+   a problem whose end nothing reported, both in the fire color, and the
+   row that stands for many with one title. */
+.urgent-tag { color: var(--fire); font-size: 0.7rem; font-weight: 700; letter-spacing: 0.06em; }
+.entry-row .meta.unreported { color: var(--fire); }
+expander.merged > title { padding: 0.6rem 0.25rem; font-weight: 600; }
+.confirm { margin-top: 12px; }

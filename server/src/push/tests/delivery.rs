@@ -67,6 +67,8 @@ async fn an_arrival_reaches_the_browser_encrypted() {
             ],
             "urgency": "high",
             "disposition": "question",
+            "revision": 1,
+            "alerted": 1,
             "tag": id,
             "reader": "chris",
         })

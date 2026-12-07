@@ -235,7 +235,7 @@ async fn reply_sends_text_alone_and_stays_quiet_beside_choices() {
             r#"<button type="submit" class="quiet" data-needs-text disabled>Reply</button>"#,
         ),
         (
-            r#"{"summary": "Why did it fail?"}"#,
+            r#"{"summary": "Why did it fail?", "prompt": ""}"#,
             r#"<button type="submit" class="primary" data-needs-text disabled>Reply</button>"#,
         ),
     ] {
@@ -358,6 +358,7 @@ async fn serves_its_static_files() {
         ("htmx-ext-sse-2.2.4.min.js", "text/javascript"),
         ("transom.js", "text/javascript"),
         ("notifications.js", "text/javascript"),
+        ("ongoing.js", "text/javascript"),
         ("transom.css", "text/css"),
         ("transom.svg", "image/svg+xml"),
         ("transom.webmanifest", "application/manifest+json"),

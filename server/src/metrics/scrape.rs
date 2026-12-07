@@ -20,12 +20,14 @@ const OPENMETRICS: &str = "application/openmetrics-text; version=1.0.0; charset=
 
 /// Each sorted set whose members come due, by the `queue` label it is
 /// reported under. The maintenance pass drains all of them.
-const QUEUES: [(&str, &str); 5] = [
+const QUEUES: [(&str, &str); 7] = [
     ("webhook", "deliveries"),
     ("push", "pushes"),
     ("wake", "wakes"),
     ("repeat", "repeats"),
     ("expiry", "expiries"),
+    ("announcement", "announcements"),
+    ("lapse", "lapses"),
 ];
 
 pub(crate) fn router(app: Arc<App>) -> Router {

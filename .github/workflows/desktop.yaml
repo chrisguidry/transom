@@ -71,6 +71,7 @@ jobs:
           desktop-file-validate /usr/share/applications/sh.transom.desktop
           test -x /usr/bin/transom-desktop
           for icon in scalable/apps/sh.transom.svg \
+              scalable/apps/sh.transom-urgent.svg \
               symbolic/apps/sh.transom-symbolic.svg \
               symbolic/apps/sh.transom-attention-symbolic.svg; do
             test -f "/usr/share/icons/hicolor/$icon"

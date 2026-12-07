@@ -8,6 +8,11 @@ use crate::exchange::State;
 use crate::testserver::{NOWHERE, Pair};
 
 fn reply(exchange: &str, choice: &str) -> Queued {
+    answer(exchange, choice, None)
+}
+
+/// A reply to `exchange` with `choice` that names `revision`.
+fn answer(exchange: &str, choice: &str, revision: Option<u64>) -> Queued {
     Queued::Reply {
         exchange: exchange.to_owned(),
         sending: Sending {
@@ -15,6 +20,7 @@ fn reply(exchange: &str, choice: &str) -> Queued {
             text: None,
         },
         origin: Origin::Notification,
+        revision,
     }
 }
 
@@ -131,6 +137,25 @@ async fn a_reply_the_server_would_refuse_again_is_refused_and_the_rest_is_sent()
 }
 
 #[tokio::test]
+async fn an_answer_to_a_revision_that_changed_says_to_answer_again() {
+    let pair = Pair::start().await;
+    let situation = serde_json::json!({ "summary": "Disk hot", "ongoing": true, "key": "disk",
+                            "choices": [{ "label": "Silence", "id": "silence" }] });
+    let id = pair
+        .server
+        .send(&pair.alice, "@bob", situation.clone())
+        .await;
+    pair.server.send(&pair.alice, "@bob", situation).await;
+    let items = [answer(&id, "silence", Some(1))];
+    let (settled, ended) = delivered(&pair.client(), "@bob", &items).await;
+    assert!(ended.is_ok());
+    assert!(matches!(
+        &settled[..],
+        [(_, Settled::Refused(reason))] if reason == "The message changed first; answer again"
+    ));
+}
+
+#[tokio::test]
 async fn an_exchange_is_marked_unread() {
     let pair = Pair::start().await;
     let id = pair.tell("Backup finished").await;
@@ -224,4 +249,32 @@ fn an_outbox_that_cannot_be_written_still_queues() {
     let mut outbox = Outbox::open(&file.join("outbox.json"));
     outbox.put(reply("a", "Yes"));
     assert_eq!(outbox.queued(), [reply("a", "Yes")]);
+}
+
+#[test]
+fn an_end_is_queued_once() {
+    let mut outbox = Outbox::open(&path("end"));
+    let end = || Queued::End {
+        exchange: "a".to_owned(),
+    };
+    outbox.put(end());
+    outbox.put(end());
+    assert_eq!(outbox.queued(), [end()]);
+    assert!(outbox.ending("a") && !outbox.ending("b"));
+}
+
+#[tokio::test]
+async fn an_end_is_settled_with_the_exchange_or_with_nothing_once_it_ended() {
+    let pair = Pair::start().await;
+    let started = serde_json::json!({ "summary": "Disk hot", "ongoing": true });
+    let id = pair.server.send(&pair.alice, "@bob", started).await;
+    let end = Queued::End {
+        exchange: id.clone(),
+    };
+    let (settled, ended) = delivered(&pair.client(), "@bob", &[end.clone(), end]).await;
+    assert!(ended.is_ok());
+    assert!(
+        matches!(&settled[0].1, Settled::Ended(Some(exchange)) if exchange.state == State::Ended)
+    );
+    assert!(matches!(&settled[1].1, Settled::Ended(None)));
 }

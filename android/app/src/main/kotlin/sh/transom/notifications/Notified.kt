@@ -20,6 +20,12 @@ import androidx.room.Upsert
  * earlier one with the same key took over the earlier one's notification. [repeats] is how many of
  * an urgent exchange's repeats the notification has alerted for, so a repeat that arrives sounds
  * once, and one heard before a restart does not sound again.
+ *
+ * [alerted] is the latest revision of the exchange the phone sounded for, and [revision] the latest
+ * it drew. A revision that sounds again, as an ongoing exchange that rose to urgent does, is one
+ * whose `alerted` is higher than [alerted]; any other later revision redraws the notification only
+ * while Android still shows it. A row kept from before either was recorded counts as revision 1,
+ * which every exchange from then was at.
  */
 @Entity(tableName = "notified")
 internal data class Notified(
@@ -27,6 +33,8 @@ internal data class Notified(
     val answer: String? = null,
     val tag: String? = null,
     @ColumnInfo(defaultValue = "0") val repeats: Int = 0,
+    @ColumnInfo(defaultValue = "1") val alerted: Int = 1,
+    @ColumnInfo(defaultValue = "1") val revision: Int = 1,
 )
 
 /** The tag the notification is posted under. */

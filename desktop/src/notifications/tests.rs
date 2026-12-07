@@ -1,6 +1,8 @@
+use jiff::Timestamp;
+
 use super::*;
-use crate::exchange::Link;
 use crate::exchange::testing::{exchange, question};
+use crate::exchange::{Link, State};
 use crate::inbox::Sending;
 
 fn entry(exchange: Exchange) -> Entry {
@@ -9,6 +11,7 @@ fn entry(exchange: Exchange) -> Entry {
         exchange,
         sending: None,
         lost: None,
+        ending: false,
     }
 }
 
@@ -256,4 +259,147 @@ fn the_signed_out_notification_counts_the_replies_not_sent() {
         );
         assert_eq!(notification.body, said);
     }
+}
+
+/// A situation from `@alice` that offers Silence, at `revision`, which
+/// last sounded at `alerted`.
+fn situation(revision: u64, alerted: u64) -> Exchange {
+    let mut hot =
+        crate::exchange::testing::ongoing("a", "2026-11-19T12:00:00Z", "2026-11-19T12:01:00Z");
+    hot.question = true;
+    hot.message.choices = question("x", &["Silence"]).message.choices;
+    hot.revision = revision;
+    hot.alerted = alerted;
+    hot
+}
+
+fn shows(steps: &[Step]) -> Vec<(bool, bool, String)> {
+    steps
+        .iter()
+        .map(|step| match step {
+            Step::Show(shown) => (shown.alert, shown.redraw, shown.body.clone()),
+            Step::Withdraw(tag) => panic!("expected only notifications, got a withdrawal of {tag}"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_quiet_revision_redraws_in_place_and_a_sounding_one_alerts_again() {
+    let mut posted = Posted::default();
+    plan(&mut posted, &[entry(situation(1, 1))]);
+    let quiet = plan(&mut posted, &[entry(situation(2, 1))]);
+    assert_eq!(shows(&quiet), [(false, true, String::new())]);
+    assert_eq!(plan(&mut posted, &[entry(situation(2, 1))]), []);
+    let sounding = plan(&mut posted, &[entry(situation(3, 3))]);
+    assert_eq!(shows(&sounding), [(true, false, String::new())]);
+}
+
+#[test]
+fn a_dismissed_situation_comes_back_only_when_a_revision_sounds() {
+    let mut posted = Posted::default();
+    plan(&mut posted, &[entry(situation(1, 1))]);
+    posted.handled("a");
+    let mut read = situation(1, 1);
+    read.read = Some(true);
+    let mut quiet = situation(2, 1);
+    quiet.read = Some(true);
+    assert_eq!(plan(&mut posted, &[entry(read)]), []);
+    assert_eq!(plan(&mut posted, &[entry(quiet)]), []);
+    let sounding = plan(&mut posted, &[entry(situation(3, 3))]);
+    assert_eq!(shows(&sounding), [(true, false, String::new())]);
+}
+
+#[test]
+fn an_end_redraws_a_notification_that_shows_with_the_end_and_no_buttons() {
+    let mut posted = Posted::default();
+    let mut hot = situation(1, 1);
+    hot.message.disposition = Some(crate::exchange::Disposition::Problem);
+    plan(&mut posted, &[entry(hot.clone())]);
+    let mut ended = crate::exchange::testing::end(hot, "2026-11-19T12:43:00Z", "sender");
+    ended.message.disposition = Some(crate::exchange::Disposition::Resolved);
+    let steps = plan(&mut posted, &[entry(ended.clone())]);
+    let [Step::Show(shown)] = steps.as_slice() else {
+        panic!("expected one notification, got {steps:?}");
+    };
+    assert_eq!((shown.alert, shown.redraw), (false, true));
+    assert_eq!(shown.body, "Resolved after 43m");
+    assert_eq!(shown.buttons, []);
+    assert_eq!(plan(&mut posted, &[entry(ended.clone())]), []);
+    let mut read = ended;
+    read.read = Some(true);
+    assert_eq!(
+        plan(&mut posted, &[entry(read)]),
+        [Step::Withdraw("a".to_owned())]
+    );
+}
+
+#[test]
+fn an_end_of_a_situation_never_shown_shows_nothing() {
+    let ended = crate::exchange::testing::end(situation(1, 1), "2026-11-19T12:43:00Z", "sender");
+    assert_eq!(plan(&mut Posted::default(), &[entry(ended)]), []);
+}
+
+#[test]
+fn since_compares_when_a_notification_was_last_updated() {
+    let mut updated = exchange("a");
+    updated.created = "2026-11-19T10:00:00Z".parse().unwrap();
+    updated.updated = Some("2026-11-19T11:30:00Z".parse().unwrap());
+    assert_eq!(plan(&mut Posted::default(), &[entry(updated)]).len(), 1);
+}
+
+#[test]
+fn an_answered_revision_offers_no_choices() {
+    let mut answered = situation(1, 1);
+    answered.replyable = Some(false);
+    answered.message.prompt = Some("Why?".to_owned());
+    assert_eq!(labels(&answered), Vec::<String>::new());
+}
+
+#[test]
+fn a_quiet_revision_this_device_never_sounded_shows_without_a_sound() {
+    let steps = plan(&mut Posted::default(), &[entry(situation(2, 1))]);
+    assert_eq!(shows(&steps), [(false, false, String::new())]);
+}
+
+#[test]
+fn a_revision_that_sounded_before_notifying_began_shows_without_a_sound() {
+    let mut hot = situation(2, 2);
+    hot.alerted_at = Some("2026-11-19T10:30:00Z".parse().unwrap());
+    let steps = plan(&mut Posted::default(), &[entry(hot)]);
+    assert_eq!(shows(&steps), [(false, false, String::new())]);
+}
+
+#[test]
+fn a_refused_answer_does_not_sound_its_revision_again() {
+    let mut posted = Posted::default();
+    plan(&mut posted, &[entry(situation(1, 1))]);
+    let mut answering = entry(situation(1, 1));
+    answering.sending = Some(Sending {
+        choice: Some("Silence".to_owned()),
+        text: None,
+    });
+    assert_eq!(
+        plan(&mut posted, &[answering]),
+        [Step::Withdraw("a".to_owned())]
+    );
+    let refused = plan(&mut posted, &[entry(situation(1, 1))]);
+    assert!(
+        refused
+            .iter()
+            .all(|step| matches!(step, Step::Show(shown) if !shown.alert))
+    );
+}
+
+#[test]
+fn another_members_answer_redraws_without_the_buttons() {
+    let mut posted = Posted::default();
+    plan(&mut posted, &[entry(situation(1, 1))]);
+    let mut answered = situation(1, 1);
+    answered.replyable = Some(false);
+    let steps = plan(&mut posted, &[entry(answered)]);
+    let [Step::Show(shown)] = steps.as_slice() else {
+        panic!("expected one notification, got {steps:?}");
+    };
+    assert_eq!((shown.alert, shown.redraw), (false, true));
+    assert_eq!(shown.buttons, []);
 }

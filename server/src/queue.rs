@@ -147,4 +147,15 @@ impl Queue {
     fn item(&self, store: &Store, id: &str) -> String {
         store.key(&format!("{}:{id}", self.item))
     }
+
+    /// The sorted set's name, for a script that queues items itself.
+    pub(crate) fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// The full name of item `id`'s hash, for a script that queues items
+    /// itself.
+    pub(crate) fn item_key(&self, store: &Store, id: &str) -> String {
+        self.item(store, id)
+    }
 }

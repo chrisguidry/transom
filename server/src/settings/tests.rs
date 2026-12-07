@@ -260,3 +260,20 @@ fn rejects_an_issuer_without_an_audience() {
     );
     assert!(result.is_err());
 }
+
+/// The lease of an ongoing exchange that names none, in seconds, from
+/// `yaml`.
+fn ongoing_ttl(yaml: &str) -> Option<u64> {
+    let file = yaml_file(yaml);
+    let settings = Settings::load_from(Some(&file), Some(environment(&[])));
+    std::fs::remove_file(file).unwrap();
+    settings.ok().map(|settings| settings.ongoing_ttl.as_secs())
+}
+
+#[test]
+fn the_ongoing_lease_defaults_to_a_week_and_takes_a_duration() {
+    assert_eq!(
+        [ongoing_ttl("{}"), ongoing_ttl("ongoing_ttl: 25h\n")],
+        [Some(7 * 24 * 60 * 60), Some(25 * 60 * 60)]
+    );
+}

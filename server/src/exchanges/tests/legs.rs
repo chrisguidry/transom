@@ -123,14 +123,14 @@ async fn json_and_yaml_replies() {
 }
 
 #[tokio::test]
-async fn a_notification_can_be_replied_to() {
+async fn a_notification_takes_no_reply() {
     let pair = pair().await;
     let (_, exchange) = send(&pair.app, &pair.sender, "/@chris", &[], "Disk at 94%").await;
     let id = exchange["id"].as_str().unwrap();
-    let (status, replied) = reply(&pair, &pair.recipient, id, &[], "looking into it").await;
+    let (status, refused) = reply(&pair, &pair.recipient, id, &[], "looking into it").await;
     assert_eq!(
-        (status, replied["state"].as_str()),
-        (StatusCode::OK, Some("replied"))
+        (status, refused["error"].as_str()),
+        (StatusCode::CONFLICT, Some("This message asks no question"))
     );
 }
 

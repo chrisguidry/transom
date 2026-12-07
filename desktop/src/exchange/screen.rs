@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::glib;
+use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use super::{Exchange, Reply, State, describe, markdown};
@@ -13,6 +14,9 @@ use crate::account::Command;
 use crate::inbox::Entry;
 use crate::pictures::widgets::avatar;
 use crate::window::{self, Shell};
+use widgets::{busy, end, focus_text, watch};
+
+mod widgets;
 
 /// Pushes the page of exchange `id`, and reads the exchange. `reply`
 /// puts the cursor in the text box.
@@ -27,6 +31,30 @@ pub fn open(shell: &Rc<Shell>, id: &str, reply: bool) {
     let typed = gtk::TextBuffer::new(None);
     let drawn: Rc<RefCell<Option<Entry>>> = Rc::new(RefCell::new(None));
     let id = id.to_owned();
+    // The page itself, for what asks it to draw again once a person is
+    // done with it. The shell's refresher holds it, and the page's own
+    // widgets refer to it only weakly.
+    let slot: Rc<RefCell<Option<Refresh>>> = Rc::default();
+    let later = {
+        let (slot, shell) = (Rc::downgrade(&slot), Rc::downgrade(shell));
+        Rc::new(move || {
+            let (slot, shell) = (slot.clone(), shell.clone());
+            // Focus has moved on only once the event that moves it ends.
+            glib::idle_add_local_once(move || {
+                let (Some(slot), Some(shell)) = (slot.upgrade(), shell.upgrade()) else {
+                    return;
+                };
+                let refresh = slot.borrow().clone();
+                if let Some(refresh) = refresh {
+                    refresh(&shell);
+                }
+            });
+        })
+    };
+    typed.connect_changed({
+        let later = later.clone();
+        move |_| later()
+    });
     let refresh = {
         let (id, content, typed, drawn) =
             (id.clone(), content.clone(), typed.clone(), drawn.clone());
@@ -38,9 +66,17 @@ pub fn open(shell: &Rc<Shell>, id: &str, reply: bool) {
             if drawn.borrow().as_ref() == entry && entry.is_some() {
                 return;
             }
+            // A redraw would throw away a reply being written or End's
+            // question, so the page draws the latest once they are done.
+            if entry.is_some() && drawn.borrow().is_some() && busy(&content, &typed) {
+                return;
+            }
             window::empty(&content);
             match entry {
-                Some(entry) => draw(shell, &content, me, entry, &typed),
+                Some(entry) => {
+                    draw(shell, &content, me, entry, &typed);
+                    watch(&content, &later);
+                }
                 None => content.append(&window::text(
                     if snapshot.loaded {
                         "This exchange is no longer kept."
@@ -51,6 +87,14 @@ pub fn open(shell: &Rc<Shell>, id: &str, reply: bool) {
                 )),
             }
             *drawn.borrow_mut() = entry.cloned();
+        }
+    };
+    let refresh: Refresh = Rc::new(refresh);
+    *slot.borrow_mut() = Some(refresh.clone());
+    let refresh = move |shell: &Rc<Shell>| {
+        let current = slot.borrow().clone();
+        if let Some(current) = current {
+            current(shell);
         }
     };
     refresh(shell);
@@ -85,23 +129,7 @@ pub fn open(shell: &Rc<Shell>, id: &str, reply: bool) {
     }
 }
 
-/// Puts the cursor in the page's text box, if it has one.
-fn focus_text(content: &gtk::Box) {
-    let mut next = content.first_child();
-    while let Some(widget) = next {
-        if widget.has_css_class("answer") {
-            let mut inner = widget.first_child();
-            while let Some(child) = inner {
-                if let Some(view) = child.downcast_ref::<gtk::TextView>() {
-                    view.grab_focus();
-                    return;
-                }
-                inner = child.next_sibling();
-            }
-        }
-        next = widget.next_sibling();
-    }
-}
+type Refresh = Rc<dyn Fn(&Rc<Shell>)>;
 
 fn draw(shell: &Rc<Shell>, content: &gtk::Box, me: &str, entry: &Entry, typed: &gtk::TextBuffer) {
     let exchange = &entry.exchange;
@@ -111,6 +139,14 @@ fn draw(shell: &Rc<Shell>, content: &gtk::Box, me: &str, entry: &Entry, typed: &
     let title = window::text(&describe::title(exchange), &["h1"]);
     title.set_selectable(true);
     content.append(&title);
+    if let Some(going_on) = describe::going_on(exchange, Timestamp::now(), &zone) {
+        let tagged = gtk::Box::builder().spacing(8).build();
+        if exchange.rose_to_urgent().is_some() {
+            tagged.append(&window::tag("URGENT", "urgent-tag"));
+        }
+        tagged.append(&window::text(&going_on, &["meta"]));
+        content.append(&tagged);
+    }
     message(shell, content, exchange);
 
     if let Some(sending) = &entry.sending {
@@ -132,16 +168,29 @@ fn draw(shell: &Rc<Shell>, content: &gtk::Box, me: &str, entry: &Entry, typed: &
     }
     if let Some(reply) = &exchange.reply {
         content.append(&replied(exchange, reply, me, &zone));
-    } else if entry.can_reply(me) {
+    }
+    if entry.can_reply(me) {
         content.append(&answer(shell, entry, typed));
+    }
+    if entry.ending {
+        content.append(&window::text(
+            "Ending: the end is sent when the server can be reached.",
+            &["meta", "unsent"],
+        ));
+    }
+    let actions = gtk::Box::builder().spacing(8).margin_top(12).build();
+    if entry.can_end(me) {
+        actions.append(&end(shell, entry));
     }
     if entry.can_withdraw(me) && exchange.state != State::Replied {
         let withdraw = window::button("Withdraw", &["quiet"]);
-        withdraw.set_halign(gtk::Align::Start);
-        withdraw.set_margin_top(12);
+        withdraw.set_tooltip_text(Some("Take back a message sent in error"));
         let (withdrawing, id) = (shell.clone(), exchange.id.clone());
         withdraw.connect_clicked(move |_| withdrawing.send(Command::Withdraw(id.clone())));
-        content.append(&withdraw);
+        actions.append(&withdraw);
+    }
+    if actions.first_child().is_some() {
+        content.append(&actions);
     }
 }
 
@@ -175,24 +224,17 @@ fn parties(shell: &Rc<Shell>, me: &str, entry: &Entry, zone: &TimeZone) -> gtk::
 /// Appends the message to `content`: its body, the attachments the body
 /// does not place, and its links.
 fn message(shell: &Rc<Shell>, content: &gtk::Box, exchange: &Exchange) {
-    let attachments: Vec<String> = exchange
-        .message
-        .attachments
-        .iter()
-        .map(|attachment| attachment.name.clone())
-        .collect();
+    let attachments = &exchange.message.attachments;
     let body = exchange.message.body.as_deref().unwrap_or("");
-    let (rendered, placed) = markdown::widgets::render(shell, body, &exchange.id, &attachments);
+    let (rendered, placed) = markdown::widgets::render(shell, body, attachments);
     if !body.trim().is_empty() {
         content.append(&rendered);
     }
-    for name in attachments.iter().filter(|name| !placed.contains(name)) {
-        content.append(&markdown::widgets::attachment(
-            shell,
-            &exchange.id,
-            name,
-            name,
-        ));
+    for image in attachments
+        .iter()
+        .filter(|image| !placed.contains(&image.name))
+    {
+        content.append(&markdown::widgets::attachment(shell, image, &image.name));
     }
     for link in &exchange.message.links {
         let line = gtk::Label::builder()
@@ -256,9 +298,9 @@ fn reply_section(class: &str, state: &str, said: &str, note: Option<&str>) -> gt
     section
 }
 
-/// The choices and the text box. A choice sends itself, with whatever
-/// text is typed; Reply sends the text with no choice, since any message
-/// takes free text.
+/// The choices and the text box of a question this person may answer
+/// now. A choice sends itself, with whatever text is typed; Reply sends
+/// the text with no choice.
 fn answer(shell: &Rc<Shell>, entry: &Entry, typed: &gtk::TextBuffer) -> gtk::Box {
     let exchange = &entry.exchange;
     let form = gtk::Box::builder()

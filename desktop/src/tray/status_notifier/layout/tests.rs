@@ -100,6 +100,41 @@ fn each_question_is_a_submenu_of_its_answers() {
 }
 
 #[test]
+fn situations_going_on_follow_the_questions_under_their_own_heading() {
+    let menu = Menu {
+        waiting: vec![question("a", &["Yes"], false)],
+        ongoing: vec![
+            question("b", &["Silence"], false),
+            question("c", &[], false),
+        ],
+        ..signed_in()
+    };
+    assert_eq!(
+        lines(&layout(&menu).root),
+        [
+            "(Waiting on you)",
+            "@alice: Summary of a",
+            "  Yes",
+            "  ---",
+            "  Open",
+            "---",
+            "(Ongoing)",
+            "@alice: Summary of b",
+            "  Silence",
+            "  ---",
+            "  Open",
+            "@alice: Summary of c",
+            "  Open",
+            "---",
+            "Open transom",
+            "[x] Notifications",
+            "---",
+            "Quit"
+        ]
+    );
+}
+
+#[test]
 fn the_rest_of_the_menu_says_what_the_app_holds() {
     let menu = Menu {
         unsent: vec!["Summary of a: Your answer, No, is not sent yet".to_owned()],

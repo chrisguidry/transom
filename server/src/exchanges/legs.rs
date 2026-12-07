@@ -12,6 +12,7 @@ use bytes::Bytes;
 use serde_json::json;
 
 use super::changes::{self, Replying, exchange_channel};
+use super::reading::Replied;
 use super::records::{self, Exchange, Reply, State as ExchangeState};
 use super::waiting::{self, Step};
 use super::{is_recipient, reply_view, view, visible};
@@ -203,23 +204,34 @@ pub(super) async fn reply(
     }
 }
 
-/// The choice a reply names, as its key, if the message offers it.
-fn chosen(exchange: &Exchange, choice: Option<String>) -> Result<Option<String>, Failure> {
+/// The choice a reply names, as its key, and how long a reply with it
+/// lasts in milliseconds, if the message offers it. An ongoing exchange's
+/// choices change with its revisions, so a choice it no longer offers is
+/// a conflict rather than a mistake.
+fn chosen(
+    exchange: &Exchange,
+    choice: Option<String>,
+) -> Result<(Option<String>, Option<i64>), Failure> {
     let Some(choice) = choice else {
-        return Ok(None);
+        return Ok((None, None));
+    };
+    let status = if exchange.lasting.is_some() {
+        StatusCode::CONFLICT
+    } else {
+        StatusCode::BAD_REQUEST
     };
     exchange
         .message
         .choices
         .iter()
         .find(|offered| offered.key() == choice || offered.label == choice)
-        .map(|offered| Some(offered.key().to_owned()))
-        .ok_or_else(|| {
-            Failure::new(
-                StatusCode::BAD_REQUEST,
-                format!("{choice:?} is not one of the choices"),
-            )
+        .map(|offered| {
+            let lasts = offered
+                .lasts
+                .map(|seconds| i64::try_from(seconds.saturating_mul(1000)).unwrap_or(i64::MAX));
+            (Some(offered.key().to_owned()), lasts)
         })
+        .ok_or_else(|| Failure::new(status, format!("{choice:?} is not one of the choices")))
 }
 
 pub(super) async fn put_reply(
@@ -230,26 +242,32 @@ pub(super) async fn put_reply(
     body: Bytes,
 ) -> Outcome {
     let viewer = caller(&app, &verified).await?.id;
-    let (choice, text) = super::reading::read_reply(&headers, &body)
+    let replied = super::reading::read_reply(&headers, &body)
         .map_err(|reason| Failure::new(StatusCode::BAD_REQUEST, reason))?;
     let strict = headers
         .get("if-none-match")
         .is_some_and(|value| value.as_bytes() == b"*");
-    let exchange = reply_as(&app, &viewer, &id, choice, text, strict).await?;
+    let exchange = reply_as(&app, &viewer, &id, replied, strict).await?;
     Ok(Json(view(&app, &exchange, &viewer).await?).into_response())
 }
 
 /// Replies to exchange `id` as its recipient `viewer`. Repeating the same
 /// reply changes nothing; a different reply after the first is refused,
-/// with the first, and so is any reply after the first when `strict`.
+/// with the first, and so is any reply after the first when `strict`. A
+/// reply to an ongoing exchange answers its current revision, which must
+/// be the `revision` the reply names, when it names one.
 pub(crate) async fn reply_as(
     app: &App,
     viewer: &str,
     id: &str,
-    choice: Option<String>,
-    text: Option<String>,
+    replied: Replied,
     strict: bool,
 ) -> Result<Exchange, Failure> {
+    let Replied {
+        choice,
+        text,
+        revision,
+    } = replied;
     let exchange = visible(app, id, viewer).await?;
     if !is_recipient(app, &exchange, viewer).await? {
         return Err(Failure::new(
@@ -257,7 +275,13 @@ pub(crate) async fn reply_as(
             "only a recipient may reply",
         ));
     }
-    let choice = chosen(&exchange, choice)?;
+    if !exchange.message.is_question() {
+        return Err(Failure::new(
+            StatusCode::CONFLICT,
+            "This message asks no question",
+        ));
+    }
+    let (choice, lasts) = chosen(&exchange, choice)?;
     if exchange.purpose.is_some() && choice.is_none() {
         return Err(Failure::new(
             StatusCode::BAD_REQUEST,
@@ -282,8 +306,19 @@ pub(crate) async fn reply_as(
         by: viewer.to_owned(),
         at: records::now(),
     };
-    match changes::reply(&app.store, id, &reply).await? {
-        Replying::Accepted => {
+    // The script checks the revision, so a reply never answers a revision
+    // its replier did not read, even one written since this read.
+    let revision = revision.unwrap_or(exchange.revision());
+    let replying = changes::reply(&app.store, id, &reply, revision, lasts).await?;
+    match replying {
+        Replying::Accepted(Some(announcement)) => {
+            // An ongoing exchange stays open: its announcement tells the
+            // sender, and the replier has read what it answered.
+            records::set_read(&app.store, viewer, id, true).await?;
+            super::ongoing::outbox::send(app, &[announcement]).await?;
+            visible(app, id, viewer).await
+        }
+        Replying::Accepted(None) => {
             let exchange = visible(app, id, viewer).await?;
             app.metrics
                 .ended(exchange.message.is_question(), ExchangeState::Replied);
@@ -313,6 +348,10 @@ pub(crate) async fn reply_as(
         Replying::Refused(ExchangeState::Pending, _) => Err(Failure::new(
             StatusCode::CONFLICT,
             "the exchange is waiting for the recipient's consent",
+        )),
+        Replying::Stale => Err(Failure::new(
+            StatusCode::CONFLICT,
+            "the reply answers a revision that is not the exchange's current one: read it again",
         )),
         Replying::Refused(state, _) => Err(Failure::new(
             StatusCode::CONFLICT,

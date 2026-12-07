@@ -57,7 +57,7 @@ pub(crate) async fn read_many(
         };
         delivery::enqueue(&mut pipe, app, reader, &devices, &push, now);
     }
-    wakes::enqueue(&mut pipe, app, reader, &devices, now);
+    wakes::enqueue(&mut pipe, app, reader, &devices, now, wakes::Priority::High);
     write(app, &pipe).await
 }
 

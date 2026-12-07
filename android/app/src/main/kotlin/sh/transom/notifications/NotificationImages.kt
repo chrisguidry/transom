@@ -13,7 +13,9 @@ import sh.transom.sync.Client
 
 /**
  * The image a notification shows: the first image attached to its message, fetched with [client]'s
- * session and kept in the app's cache while the notification is up.
+ * session from the URL the message gives it, and kept in the app's cache while the notification is
+ * up. Each is kept under its exchange's id and revision, since an update of an ongoing exchange may
+ * bring another image under the same name, and a revision's image replaces the one before.
  *
  * Android's system UI draws the image, and cannot read the app's files, so each is offered through
  * the app's [FileProvider]. Android grants the system UI access to each URI a notification names as
@@ -30,12 +32,13 @@ internal class NotificationImages(private val context: Context, private val clie
         val image =
             exchange.message.attachments.firstOrNull { it.contentType.startsWith("image/") }
                 ?: return null
-        val kept = File(directory, exchange.id)
+        val kept = File(directory, "${exchange.id}.${exchange.revision}")
         return withContext(Dispatchers.IO) {
             if (!kept.exists()) {
+                forget(exchange.id)
                 val bytes =
                     try {
-                        client.attachment(exchange.id, image.name)
+                        client.attachment(image.url)
                     } catch (_: Exception) {
                         // Cancelling ends the fetch, and any other failure leaves the image out.
                         currentCoroutineContext().ensureActive()
@@ -50,9 +53,9 @@ internal class NotificationImages(private val context: Context, private val clie
         }
     }
 
-    /** Deletes exchange [id]'s image, once its notification is gone. */
+    /** Deletes exchange [id]'s image, of whichever revision, once its notification is gone. */
     fun forget(id: String) {
-        File(directory, id).delete()
+        directory.listFiles { _, name -> name.startsWith("$id.") }?.forEach { it.delete() }
     }
 }
 

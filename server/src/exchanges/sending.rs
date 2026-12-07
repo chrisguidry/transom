@@ -2,18 +2,17 @@
 
 use std::sync::Arc;
 
-use axum::Json;
 use axum::extract::{Path, RawQuery, State};
-use axum::http::header::LOCATION;
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use bytes::Bytes;
 
 use super::attachments::{self, Attachment};
 use super::changes::exchange_channel;
 use super::message::Message;
+use super::ongoing::posting::{self, Sending};
 use super::records::{self, Exchange, Found, State as ExchangeState};
-use super::{consent, reading, view, waiting};
+use super::{consent, reading, waiting};
 use crate::app::{App, Failure};
 use crate::identities::records::Identity;
 use crate::identities::{self, caller};
@@ -37,27 +36,15 @@ pub(crate) async fn send(
     let incoming = reading::read(&headers, query.as_deref(), body)
         .await
         .map_err(|reason| Failure::new(StatusCode::BAD_REQUEST, reason))?;
-    let exchange = deliver(
-        &app,
-        &sender,
-        &recipient,
-        incoming.message,
-        incoming.attachments,
-        app.issuers.name_of(&verified.issuer),
-        Via::Http,
-    )
-    .await?;
-    let location = format!("/exchanges/{}", exchange.id);
-    let Some(wait) = wait else {
-        let body = Json(view(&app, &exchange, &sender.id).await?);
-        return Ok((StatusCode::CREATED, [(LOCATION, location)], body).into_response());
+    let sending = Sending {
+        sender: &sender,
+        recipient: &recipient,
+        exchange: None,
+        issuer: app.issuers.name_of(&verified.issuer),
+        via: Via::Http,
     };
-    let ended = until_ended(&app, &exchange.id, wait).await?;
-    if let Some(exchange) = ended {
-        return Ok(Json(view(&app, &exchange, &sender.id).await?).into_response());
-    }
-    let body = Json(view(&app, &exchange, &sender.id).await?);
-    Ok((StatusCode::ACCEPTED, [(LOCATION, location)], body).into_response())
+    let posted = posting::post(&app, &sending, incoming.fields, incoming.attachments).await?;
+    super::ongoing::respond(&app, &sender.id, posted, wait).await
 }
 
 /// Sends `message` from `sender` to `recipient`, with its attachments: it
@@ -96,6 +83,7 @@ pub(crate) async fn deliver(
         purpose: None,
         replaces: None,
         repeats: 0,
+        lasting: None,
     };
     // The exchange, the exchange it replaces, both announcements, and a
     // request for consent are one transaction, so a server that stops
@@ -116,8 +104,10 @@ pub(crate) async fn deliver(
     Ok(exchange)
 }
 
-/// The exchange once it ends, if it ends within `wait`.
-pub(crate) async fn until_ended(
+/// The exchange once it has its outcome, if it has one within `wait`: once
+/// it ends, or for an ongoing exchange, once its current revision has a
+/// reply.
+pub(crate) async fn until_outcome(
     app: &App,
     id: &str,
     wait: std::time::Duration,
@@ -125,7 +115,9 @@ pub(crate) async fn until_ended(
     let store = &app.store;
     waiting::until(app, &[exchange_channel(id)], wait, move || async move {
         Ok(match records::load(store, id).await? {
-            Found::Exchange(exchange) if exchange.state.is_final() => Some(*exchange),
+            Found::Exchange(exchange) if exchange.state.is_final() || exchange.answered() => {
+                Some(*exchange)
+            }
             _ => None,
         })
     })

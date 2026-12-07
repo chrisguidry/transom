@@ -15,6 +15,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -33,6 +34,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.time.Instant
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import sh.transom.Account
 import sh.transom.R
@@ -47,7 +50,9 @@ import sh.transom.theme.PageHeading
 /**
  * Exchange [id] as [account] sees it, as the web's `exchange.html`: the meta line, the title, the
  * body, the images it did not place, the links, and then the reply, or the answer for a recipient
- * while it is open. Its sender can withdraw it while it is open or pending.
+ * while it takes one. Its sender can withdraw it while it is open or pending. An ongoing exchange
+ * shows its current revision, redrawn in place as its sender updates it, and its sender and its
+ * recipients can end it while it goes on, through the outbox, once they confirm.
  *
  * When it came to a group the person is in, the group's name in the meta line opens the group's
  * members with [onGroup], which takes the name without its `@`.
@@ -107,7 +112,7 @@ fun ExchangeScreen(
                     40.dp,
                 )
             }
-            ExchangeMeta(shown, group?.let { { onGroup(it.removePrefix("@")) } })
+            ExchangeMeta(shown, group?.let { { onGroup(it.removePrefix("@")) } }, minute())
         }
         PageHeading(message.title, Modifier.padding(top = 4.dp, bottom = 16.dp))
         // The web's body, images, links, reply, and answer each end up 24 px from the next once
@@ -116,13 +121,13 @@ fun ExchangeScreen(
             if (body.blocks.isNotEmpty()) {
                 MarkdownBlocks(
                     body.blocks,
-                    picture = { AttachedImage(account.client, id, it.attachment, it.alt) },
+                    picture = { AttachedImage(account.client, it.attachment, it.alt) },
                 )
             }
             val rest = message.attachments.filter { it.name !in body.placed }
             if (rest.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    rest.forEach { AttachedImage(account.client, id, it, it.name) }
+                    rest.forEach { AttachedImage(account.client, it, it.name) }
                 }
             }
             if (message.links.isNotEmpty()) Links(message.links, account.client::resolve)
@@ -138,11 +143,12 @@ fun ExchangeScreen(
             }
             val reply = exchange.reply
             val mine = shown.lost
-            if (mine != null && reply != null) {
+            if (mine != null && (reply != null || mine.changed)) {
                 OwnReply(
                     stringResource(R.string.reply_lost),
                     said(mine),
-                    exchange.notUsed(mine, reply),
+                    reply?.takeUnless { mine.changed }?.let { exchange.notUsed(mine, it) }
+                        ?: exchange.changedFirst(mine),
                     lost = true,
                 )
             }
@@ -167,9 +173,34 @@ fun ExchangeScreen(
             if (exchange.from == "@${account.name}" && (open || exchange.state == State.PENDING)) {
                 Withdraw { account.withdraw(id) }
             }
+            if (shown.canEnd(account.name)) {
+                // A server that predates `to_group` leaves the sender of a group's exchange to
+                // name the group as it would a person; a member knows it from their read state.
+                End(exchange.to, group = exchange.toGroup || group != null) {
+                    scope.launch { account.outbox.end(id) }
+                }
+            }
         }
     }
 }
+
+/**
+ * The time now, again at the turn of each minute, so what the screen says of how long a situation
+ * has gone on keeps up, as the web's page does.
+ */
+@Composable
+private fun minute(): Instant {
+    val now by
+        produceState(Instant.now()) {
+            while (true) {
+                delay(MINUTE - System.currentTimeMillis() % MINUTE)
+                value = Instant.now()
+            }
+        }
+    return now
+}
+
+private const val MINUTE = 60_000L
 
 /**
  * The message's links, as the web's `.links`: each by its title, or its relation and address, or

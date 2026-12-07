@@ -34,6 +34,7 @@ fn choice(label: &str, id: &str) -> Choice {
         label: label.to_owned(),
         description: None,
         id: Some(id.to_owned()),
+        lasts: None,
     }
 }
 
@@ -58,6 +59,7 @@ async fn from_transom(
         purpose: Some(purpose),
         replaces: None,
         repeats: 0,
+        lasting: None,
     };
     records::create(pipe, &app.store, &exchange);
     super::announcing(app, &exchange, pipe).await?;
@@ -72,11 +74,23 @@ pub(crate) async fn ask(
     held: &Exchange,
     pipe: &mut redis::Pipeline,
 ) -> Result<(), Failure> {
-    let mut connection = app.store.connection().await?;
     let held_key = app
         .store
         .key(&format!("held:{}:{}", recipient.id, held.sender));
     pipe.rpush(&held_key, &held.id);
+    request(app, recipient, held, pipe).await
+}
+
+/// Asks the recipient whether `held`'s sender may send to it, unless an
+/// earlier message from the same sender is already asking, in `pipe`.
+/// `held` is already in the list of what waits on the answer.
+pub(crate) async fn request(
+    app: &App,
+    recipient: &Identity,
+    held: &Exchange,
+    pipe: &mut redis::Pipeline,
+) -> Result<(), Failure> {
+    let mut connection = app.store.connection().await?;
     let asking = app.store.key(&format!("consent:{}", recipient.id));
     let waiting: Option<String> = connection.hget(&asking, &held.sender).await?;
     if waiting.is_some() {
@@ -109,6 +123,18 @@ pub(crate) async fn ask(
     Ok(())
 }
 
+/// The id of the exchange that invites `invitee` to join `group`, if one
+/// is waiting for its reply.
+pub(crate) async fn invitation(
+    app: &App,
+    group: &str,
+    invitee: &str,
+) -> Result<Option<String>, Failure> {
+    let mut connection = app.store.connection().await?;
+    let invitations = app.store.key(&format!("invitations:{group}"));
+    Ok(connection.hget(&invitations, invitee).await?)
+}
+
 /// Invites `invitee` to join `group`, on behalf of `by`, unless an
 /// invitation is already waiting. Returns the invitation's exchange id.
 pub(crate) async fn invite(
@@ -117,12 +143,11 @@ pub(crate) async fn invite(
     invitee: &Identity,
     by: &str,
 ) -> Result<String, Failure> {
-    let mut connection = app.store.connection().await?;
-    let invitations = app.store.key(&format!("invitations:{}", group.id));
-    let waiting: Option<String> = connection.hget(&invitations, &invitee.id).await?;
-    if let Some(id) = waiting {
+    if let Some(id) = invitation(app, &group.id, &invitee.id).await? {
         return Ok(id);
     }
+    let mut connection = app.store.connection().await?;
+    let invitations = app.store.key(&format!("invitations:{}", group.id));
     let message = Message {
         summary: Some(format!("@{by} invites you to join @{}", group.name)),
         body: Some(format!(
@@ -189,6 +214,10 @@ async fn decide(app: &App, recipient: &str, sender: &str, allow: bool) -> Result
         if let (true, Found::Exchange(mut exchange)) =
             (moved, records::load(&app.store, &id).await?)
         {
+            if allow && exchange.lasting.is_some() {
+                open_ongoing(app, &exchange).await?;
+                continue;
+            }
             if !allow {
                 app.metrics
                     .ended(exchange.message.is_question(), State::Declined);
@@ -201,4 +230,19 @@ async fn decide(app: &App, recipient: &str, sender: &str, allow: bool) -> Result
         }
     }
     Ok(())
+}
+
+/// Announces the start of an ongoing exchange that consent let through,
+/// and schedules its urgent repeats from now. Updates while it was held
+/// changed it in place, so it opens at its latest revision.
+async fn open_ongoing(app: &App, exchange: &Exchange) -> Result<(), Failure> {
+    let now = records::now();
+    let mut pipe = redis::pipe();
+    pipe.atomic();
+    super::repeats::schedule(&mut pipe, app, exchange, now);
+    changes::publish(&mut pipe, &app.store, exchange);
+    let item = super::ongoing::outbox::enqueue(&mut pipe, app, exchange, "start", "", now);
+    let mut connection = app.store.connection().await?;
+    pipe.query_async::<()>(&mut connection).await?;
+    super::ongoing::outbox::send(app, &[item]).await
 }

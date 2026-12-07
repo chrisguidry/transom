@@ -96,6 +96,7 @@ checkVersion();
 // time zone, so the page says it again in the browser's own: a row's
 // time as how long ago, and a page's as the day and the time, with the
 // full local time as its tooltip. The rules match the server's own.
+// ongoing.js says the times of an ongoing exchange.
 function ago(at, now) {
   const seconds = (now - at) / 1000;
   if (seconds < 60) return "now";
@@ -110,7 +111,7 @@ function ago(at, now) {
 }
 
 function localTimes() {
-  for (const time of document.querySelectorAll("time[datetime]")) {
+  for (const time of document.querySelectorAll("time.when[datetime], time.long[datetime]")) {
     const at = new Date(time.dateTime);
     if (Number.isNaN(at.getTime())) continue;
     time.title = at.toLocaleString(undefined, { dateStyle: "full", timeStyle: "short" });
@@ -204,10 +205,12 @@ function replyIn(request) {
   if (unsent.has(id)) return unsent.get(id);
   const choice = request.formData.get("choice");
   const text = request.formData.get("text");
+  // An ongoing exchange's reply names the revision it answers.
+  const revision = request.formData.get("revision");
   const button = [...request.elt.querySelectorAll('button[name="choice"]')]
     .find((offered) => offered.value === choice);
   const said = button ? button.textContent : choice ?? (text ?? "").trim();
-  return { id, choice, text, said, sending: false };
+  return { id, choice, text, revision, said, sending: false };
 }
 
 // A server that accepts the connection and then sends nothing would keep
@@ -235,11 +238,14 @@ document.addEventListener("htmx:afterRequest", (event) => {
     showReplies();
     return;
   }
-  const winner = xhr.status === 409 && JSON.parse(xhr.responseText).reply;
+  // A 409 without a reply refuses an answer to a revision that an update
+  // replaced while the person read it.
+  const refused = xhr.status === 409 && JSON.parse(xhr.responseText);
+  const winner = refused && (refused.reply ?? { changed: true });
   if (!event.detail.successful && !winner) return;
   const wasUnsent = unsent.delete(reply.id);
   if (winner) {
-    lost.set(reply.id, { said: reply.said, winner: winner.by_name ?? winner.by });
+    lost.set(reply.id, { said: reply.said, winner: winner.by_name ?? winner.by, changed: winner.changed });
     // A list has the toast, since the row may be out of sight.
     if (toast) say(notUsed(lost.get(reply.id)), false);
   }
@@ -248,6 +254,7 @@ document.addEventListener("htmx:afterRequest", (event) => {
 });
 
 function notUsed(reply) {
+  if (reply.changed) return `Your answer, ${reply.said}, was not used: the message changed first`;
   return `Your answer, ${reply.said}, was not used: ${reply.winner} answered first`;
 }
 
@@ -260,7 +267,7 @@ document.addEventListener("click", (event) => {
   unsent.set(reply.id, { ...reply, sending: true });
   showReplies();
   const values = {};
-  for (const name of ["choice", "text"]) {
+  for (const name of ["choice", "text", "revision"]) {
     if (reply[name] !== null) values[name] = reply[name];
   }
   // A request that fails rejects, and the listener above shows that.

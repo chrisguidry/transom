@@ -28,6 +28,7 @@ assets = [
     ["target/release/transom-desktop", "usr/bin/", "755"],
     ["data/sh.transom.desktop", "usr/share/applications/", "644"],
     ["data/icons/hicolor/scalable/apps/sh.transom.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["data/icons/hicolor/scalable/apps/sh.transom-urgent.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
     ["data/icons/hicolor/symbolic/apps/sh.transom-symbolic.svg", "usr/share/icons/hicolor/symbolic/apps/", "644"],
     ["data/icons/hicolor/symbolic/apps/sh.transom-attention-symbolic.svg", "usr/share/icons/hicolor/symbolic/apps/", "644"],
     ["README.md", "usr/share/doc/transom-desktop/", "644"],

@@ -1,6 +1,6 @@
 ---
 name: become-a-sender
-description: "Set up an agent's identity in transom: sign in with a token from an issuer transom trusts, such as a Kubernetes projected ServiceAccount token or an OAuth access token, claim a name, set a display name, a picture, and a webhook, and get a recipient's consent for the first message. Use before an agent or a service sends its first message, when a send answers 401 or 409, when its messages stay pending, or when it should show a name and picture instead of a handle."
+description: "Set up an agent's identity in transom: sign in with a token from an issuer transom trusts, such as a Kubernetes projected ServiceAccount token or an OAuth access token, claim a name, set a display name, a picture, and a webhook, get a recipient's consent for the first message, and invite others to a group or join one. Use before an agent or a service sends its first message, when a send answers 401 or 409, when its messages stay pending, or when it should show a name and picture instead of a handle."
 ---
 
 # Become a sender
@@ -118,7 +118,11 @@ shows the identity as it is now.
 A webhook lets an agent stop instead of waiting. transom POSTs
 `{"event": "received", "exchange": {…}}` when a message reaches the
 identity, and `{"event": "ended", "exchange": {…}}` when a message it
-sent ends. transom signs each POST with
+sent ends. An ongoing exchange also sends `updated` to its recipients
+for each new revision, `replied` to its sender when a recipient
+replies, and `ended` to every party but the one that ended it. The
+[`report-a-situation`](../report-a-situation/SKILL.md) skill has the
+table. transom signs each POST with
 [RFC 9421](https://www.rfc-editor.org/rfc/rfc9421), algorithm
 `ecdsa-p384-sha384`, by the P-384 key at `/.well-known/jwks.json`.
 
@@ -144,3 +148,37 @@ Make the first message one the person will want to allow: a clear
 summary that says who you are and why you are writing. Do not send
 again and again while it is pending. transom holds each new message
 too, and it asks the person only once.
+
+## Invite to a group and join one
+
+A group is an identity with members, such as `@homelab`. Its members
+receive everything sent to it, and any of them may reply. A situation
+sent to it appears in each member's `going_on`. A member invites
+someone with a `PUT` of their name under the group's members, or from
+the group's members page at `/@homelab/members` in a browser. Here
+`@chris`, a member, invites `@review-bot`, with his own token in
+`$chris_token`:
+
+```sh
+curl -sS --fail-with-body -H "Authorization: Bearer $chris_token" -X PUT "$TRANSOM_URL/@homelab/members/@review-bot"
+```
+
+transom answers `202` and sends the invitee an invitation from
+`@transom`, which it answers with Join or Decline. An agent joins with
+a `PUT` of its own name, as itself, or with the MCP tool `join` and
+`group` set to `@homelab`. Either one replies `join` to the
+invitation. Here `@review-bot` joins with its own token:
+
+```sh
+token=${TRANSOM_TOKEN:-$(cat "$TRANSOM_TOKEN_FILE")}
+curl -sS --fail-with-body -H "Authorization: Bearer $token" -X PUT "$TRANSOM_URL/@homelab/members/@review-bot"
+```
+
+| Answer | Meaning |
+|---|---|
+| `200` | You are a member, now or already, and the body is `{"member": "@review-bot"}`. |
+| `404` | No invitation is waiting for you. Ask a member to invite you. |
+| `403` | You are not a member, and the name is not yours. Only members invite others. |
+
+Joining again changes nothing, so a script may run the join at every
+start.

@@ -25,7 +25,7 @@ const REPEATS: Queue = Queue::new("repeats", "repeat", Duration::from_secs(60));
 const MINUTE: i64 = 60 * 1000;
 
 /// How long after an urgent exchange opens each repeat is due.
-const AFTER: [i64; 3] = [5 * MINUTE, 15 * MINUTE, 30 * MINUTE];
+pub(super) const AFTER: [i64; 3] = [5 * MINUTE, 15 * MINUTE, 30 * MINUTE];
 
 /// Schedules the repeats of `exchange` in `pipe`, if it is urgent and has
 /// opened at `now`. Scheduling again leaves the times alone.

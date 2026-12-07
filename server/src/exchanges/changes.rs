@@ -123,22 +123,51 @@ pub(crate) async fn read_all(
 
 /// What happened when someone replied.
 pub(crate) enum Replying {
-    /// This reply is the exchange's reply.
-    Accepted,
-    /// The exchange was not open: it has this state, and this reply if it
-    /// was already replied to.
+    /// This reply is the exchange's reply. For an ongoing exchange, which
+    /// stays open, the script queued this announcement of it.
+    Accepted(Option<String>),
+    /// The exchange was not open, or for an ongoing exchange, its current
+    /// revision has a reply: it has this state, and this reply if it was
+    /// already replied to.
     Refused(State, Option<Reply>),
+    /// The ongoing exchange is at another revision than the reply answers.
+    Stale,
     /// The exchange is in a state that a later server wrote and this one
     /// does not know, so it takes no reply here.
     Unknown(String),
 }
 
+/// Writes a reply. A reply to an exchange that is not ongoing ends it. A
+/// reply to an ongoing exchange answers its current revision, which must
+/// be the one the replier read, and leaves it open and its lease alone; a
+/// choice that lasts schedules the reply's lapse.
 static REPLY: LazyLock<Script> = LazyLock::new(|| {
     Script::new(
         r"
         local state = redis.call('HGET', KEYS[1], 'state')
         if state ~= 'open' then
             return {state, redis.call('HGET', KEYS[1], 'reply') or ''}
+        end
+        if redis.call('HGET', KEYS[1], 'ongoing') == '1' then
+            local id, prefix, revision = ARGV[2], ARGV[3], ARGV[4]
+            local now, lasts, by = tonumber(ARGV[5]), ARGV[6], ARGV[7]
+            if redis.call('HGET', KEYS[1], 'revision') ~= revision then
+                return {'stale', ''}
+            end
+            if redis.call('HGET', KEYS[1], 'reply_revision') == revision then
+                return {'replied', redis.call('HGET', KEYS[1], 'reply') or ''}
+            end
+            redis.call('HSET', KEYS[1], 'reply', ARGV[1], 'reply_revision', revision)
+            if lasts ~= '' then
+                redis.call('ZADD', prefix .. 'lapses', now + tonumber(lasts), id .. ':' .. revision)
+            end
+            local item = id .. ':' .. revision .. ':reply'
+            redis.call('HSET', prefix .. 'announcement:' .. item, 'actor', by)
+            redis.call('ZADD', prefix .. 'announcements', 'NX', now, item)
+            redis.call('PUBLISH', prefix .. 'events:exchange:' .. id, 'open')
+            redis.call('PUBLISH', prefix .. 'events:identity:' .. redis.call('HGET', KEYS[1], 'sender'), id)
+            redis.call('PUBLISH', prefix .. 'events:identity:' .. redis.call('HGET', KEYS[1], 'recipient'), id)
+            return {'accepted', item}
         end
         redis.call('HSET', KEYS[1], 'state', 'replied', 'reply', ARGV[1])
         redis.call('ZREM', KEYS[2], ARGV[2])
@@ -147,13 +176,26 @@ static REPLY: LazyLock<Script> = LazyLock::new(|| {
     )
 });
 
-pub(crate) async fn reply(store: &Store, id: &str, reply: &Reply) -> redis::RedisResult<Replying> {
+/// Replies `reply` to exchange `id`. For an ongoing exchange, the reply
+/// answers `revision`, and lapses after `lasts` milliseconds if given.
+pub(crate) async fn reply(
+    store: &Store,
+    id: &str,
+    reply: &Reply,
+    revision: u64,
+    lasts: Option<i64>,
+) -> redis::RedisResult<Replying> {
     let mut connection = store.connection().await?;
     let (status, existing): (String, String) = REPLY
         .key(store.key(&key(id)))
         .key(store.key("expiries"))
         .arg(serde_json::to_string(reply).expect("a reply serializes"))
         .arg(id)
+        .arg(store.key(""))
+        .arg(revision)
+        .arg(reply.at)
+        .arg(lasts.map(|lasts| lasts.to_string()).unwrap_or_default())
+        .arg(&reply.by)
         .invoke_async(&mut connection)
         .await?;
     // The script answers `accepted` only when it wrote the reply. Any
@@ -161,14 +203,17 @@ pub(crate) async fn reply(store: &Store, id: &str, reply: &Reply) -> redis::Redi
     // older or newer than the one that wrote it may not know: reading
     // that as accepted would announce a reply that was never written.
     Ok(match (status.as_str(), State::parse(&status)) {
-        ("accepted", _) => Replying::Accepted,
+        ("accepted", _) => Replying::Accepted(Some(existing).filter(|item| !item.is_empty())),
+        ("stale", _) => Replying::Stale,
         (_, Some(state)) => Replying::Refused(state, serde_json::from_str(&existing).ok()),
         (_, None) => Replying::Unknown(status),
     })
 }
 
 /// Moves an exchange from one of `from` to `to`, unless it has already
-/// moved elsewhere, and returns the state it was in.
+/// moved elsewhere, and returns the state it was in. An exchange that
+/// opens keeps its expiry, so a held exchange that consent lets through
+/// still expires at its time to live.
 static MOVE: LazyLock<Script> = LazyLock::new(|| {
     Script::new(
         r"
@@ -176,7 +221,9 @@ static MOVE: LazyLock<Script> = LazyLock::new(|| {
         for i = 3, #ARGV do
             if state == ARGV[i] then
                 redis.call('HSET', KEYS[1], 'state', ARGV[1])
-                redis.call('ZREM', KEYS[2], ARGV[2])
+                if ARGV[1] ~= 'open' then
+                    redis.call('ZREM', KEYS[2], ARGV[2])
+                end
                 return state
             end
         end

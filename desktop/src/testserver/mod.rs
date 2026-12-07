@@ -187,6 +187,17 @@ impl Pair {
         self.server.send(&self.alice, "@bob", message).await
     }
 
+    /// Has `@alice` send `@bob` `PICTURE` attached as `name`, and returns
+    /// the attachment's URL as the exchange gives it.
+    pub async fn attached(&self, name: &str) -> String {
+        let id = self.attach(name).await;
+        let exchange = self.server.exchange(&self.bob, &id).await;
+        exchange["message"]["attachments"][0]["url"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
     /// Gives `@alice` `PICTURE` as her picture, has her tell `@bob`
     /// `summary`, and returns the picture's URL as the exchange gives it.
     pub async fn pictured(&self, summary: &str) -> String {

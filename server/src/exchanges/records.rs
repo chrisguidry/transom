@@ -22,6 +22,9 @@
 //!   with that key to open, as `replacing.rs` describes.
 //! - `repeats`, a sorted set of the repeats of urgent exchanges by when
 //!   each is due, as `repeats.rs` describes.
+//! - An ongoing exchange's hash also has `ongoing` set to `1`, the fields
+//!   of [`Lasting`] under their names, and the name of its key's index as
+//!   `ongoing_index`, as `ongoing/mod.rs` describes.
 
 use std::sync::LazyLock;
 
@@ -117,6 +120,54 @@ pub(crate) struct Exchange {
     pub(crate) replaces: Option<String>,
     /// How many times an urgent exchange has been shown again.
     pub(crate) repeats: u32,
+    /// What an ongoing exchange records, and `None` for any other.
+    pub(crate) lasting: Option<Lasting>,
+}
+
+/// What an ongoing exchange records beyond the fields every exchange has.
+/// Times are milliseconds since the epoch.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Lasting {
+    /// When the situation started, which the sender may give.
+    pub(crate) started: i64,
+    /// When the latest revision was written.
+    pub(crate) updated: i64,
+    /// 1 at the start, and one more for each update, end, and lapse.
+    pub(crate) revision: u64,
+    /// The known end the sender gave.
+    pub(crate) until: Option<i64>,
+    pub(crate) ended: Option<i64>,
+    /// `sender`, `deadline`, or the id of the recipient who ended it.
+    pub(crate) ended_by: Option<String>,
+    /// The revision the stored reply answered.
+    pub(crate) reply_revision: Option<u64>,
+    /// The latest revision that made a sound, and when it was written.
+    pub(crate) alerted: u64,
+    pub(crate) alerted_at: i64,
+    /// The name of the key's index, `ongoing:{sender}:{recipient}:{key}`.
+    pub(crate) index: Option<String>,
+    /// Whether it ended while held for consent, so its recipients never
+    /// saw it.
+    pub(crate) held: bool,
+}
+
+impl Exchange {
+    /// The revision a reader has: always 1 for an exchange that is not
+    /// ongoing, since only an ongoing exchange changes its message.
+    pub(crate) fn revision(&self) -> u64 {
+        self.lasting.as_ref().map_or(1, |lasting| lasting.revision)
+    }
+
+    /// Whether the current revision has its reply. An ongoing exchange
+    /// keeps a reply to an earlier revision until an update clears it, and
+    /// that reply answers nothing now.
+    pub(crate) fn answered(&self) -> bool {
+        self.reply.is_some()
+            && self
+                .lasting
+                .as_ref()
+                .is_none_or(|lasting| lasting.reply_revision == Some(lasting.revision))
+    }
 }
 
 /// What is at an exchange's id.
@@ -189,6 +240,8 @@ pub(crate) async fn load(store: &Store, id: &str) -> redis::RedisResult<Found> {
     if fields.contains_key("gone") {
         return Ok(Found::Gone);
     }
+    let lasting =
+        (fields.get("ongoing").map(String::as_str) == Some("1")).then(|| lasting(&mut fields));
     let mut take = |name: &str| fields.remove(name);
     let (Some(sender), Some(recipient), Some(state), Some(message), Some(created)) = (
         take("sender"),
@@ -215,7 +268,32 @@ pub(crate) async fn load(store: &Store, id: &str) -> redis::RedisResult<Found> {
         repeats: take("repeats")
             .and_then(|repeats| repeats.parse().ok())
             .unwrap_or_default(),
+        lasting,
     })))
+}
+
+/// The fields of [`Lasting`] from an ongoing exchange's hash.
+fn lasting(fields: &mut std::collections::HashMap<String, String>) -> Lasting {
+    fn parsed<T: std::str::FromStr>(
+        fields: &mut std::collections::HashMap<String, String>,
+        name: &str,
+    ) -> Option<T> {
+        fields.remove(name).and_then(|value| value.parse().ok())
+    }
+    let started = parsed(fields, "started").unwrap_or_default();
+    Lasting {
+        started,
+        updated: parsed(fields, "updated").unwrap_or(started),
+        revision: parsed(fields, "revision").unwrap_or(1),
+        until: parsed(fields, "until"),
+        ended: parsed(fields, "ended"),
+        reply_revision: parsed(fields, "reply_revision"),
+        alerted: parsed(fields, "alerted").unwrap_or(1),
+        alerted_at: parsed(fields, "alerted_at").unwrap_or(started),
+        ended_by: fields.remove("ended_by"),
+        index: fields.remove("ongoing_index"),
+        held: fields.remove("held").is_some(),
+    }
 }
 
 /// The ids of the exchanges in any of `indexes`, newest first.

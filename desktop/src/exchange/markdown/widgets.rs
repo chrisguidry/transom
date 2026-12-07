@@ -10,6 +10,7 @@ use adw::prelude::*;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 use super::{allowed, escape};
+use crate::exchange::Attachment;
 use crate::window::Shell;
 
 /// One level of list being drawn: its next number, when it is numbered.
@@ -21,8 +22,7 @@ struct List {
 /// markup of the line being read, and the table being filled.
 struct Builder<'a> {
     shell: &'a Rc<Shell>,
-    exchange: &'a str,
-    attachments: &'a [String],
+    attachments: &'a [Attachment],
     placed: Vec<String>,
     boxes: Vec<gtk::Box>,
     markup: String,
@@ -77,11 +77,10 @@ impl Builder<'_> {
 
     /// Puts the attachment `name` in the message as a picture, which
     /// fills in once it has been fetched.
-    fn picture(&mut self, name: &str, alt: &str) {
+    fn picture(&mut self, image: &Attachment, alt: &str) {
         self.flush();
-        self.placed.push(name.to_owned());
-        self.container()
-            .append(&attachment(self.shell, self.exchange, name, alt));
+        self.placed.push(image.name.clone());
+        self.container().append(&attachment(self.shell, image, alt));
     }
 
     fn start(&mut self, tag: Tag<'_>) {
@@ -150,9 +149,9 @@ impl Builder<'_> {
                 }
             }
             Tag::Image { dest_url, .. } => {
-                if self.attachments.iter().any(|name| **name == *dest_url) {
-                    let name = dest_url.to_string();
-                    self.picture(&name, "");
+                let attachments = self.attachments;
+                if let Some(image) = attachments.iter().find(|image| *image.name == *dest_url) {
+                    self.picture(image, "");
                     self.dead_link = true;
                 } else if allowed(&dest_url) {
                     self.open_link(&dest_url);
@@ -241,18 +240,20 @@ fn block() -> gtk::Box {
         .build()
 }
 
-/// The picture of `name`, an image attached to `exchange`. `alt` shows
-/// until the image has been fetched, and stays if it cannot be.
-pub fn attachment(shell: &Rc<Shell>, exchange: &str, name: &str, alt: &str) -> gtk::Box {
+/// The picture of `image`, an attachment, from the URL the exchange
+/// gives it. `alt` shows until the image has been fetched, and stays if
+/// it cannot be.
+pub fn attachment(shell: &Rc<Shell>, image: &Attachment, alt: &str) -> gtk::Box {
+    let name = image.name.as_str();
     let frame = gtk::Box::builder().halign(gtk::Align::Start).build();
     frame.add_css_class("images");
     let waiting = gtk::Label::new(Some(if alt.is_empty() { name } else { alt }));
     waiting.add_css_class("muted");
     frame.append(&waiting);
     if let Some(pictures) = shell.snapshot().pictures.clone() {
-        let (exchange, name, shown) = (exchange.to_owned(), name.to_owned(), frame.clone());
+        let (url, shown) = (image.url.clone(), frame.clone());
         shell.run(
-            async move { pictures.attachment(&exchange, &name).await },
+            async move { pictures.attachment(&url).await },
             move |file| {
                 let Some(file) = file else { return };
                 let picture = gtk::Picture::for_filename(file);
@@ -268,19 +269,17 @@ pub fn attachment(shell: &Rc<Shell>, exchange: &str, name: &str, alt: &str) -> g
 }
 
 /// `markdown` as a column of widgets, and the names of the attachments
-/// it placed. `attachments` are the names of the message's images, each
-/// of which the body may place by naming it, as `![the graph](graph.png)`.
+/// it placed. `attachments` are the message's images, each of which the
+/// body may place by naming it, as `![the graph](graph.png)`.
 pub fn render(
     shell: &Rc<Shell>,
     markdown: &str,
-    exchange: &str,
-    attachments: &[String],
+    attachments: &[Attachment],
 ) -> (gtk::Box, Vec<String>) {
     let root = block();
     root.add_css_class("body");
     let mut builder = Builder {
         shell,
-        exchange,
         attachments,
         placed: Vec::new(),
         boxes: vec![root.clone()],

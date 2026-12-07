@@ -2,11 +2,15 @@
 //! each exchange, with what the outbox holds for it applied on top, sorted
 //! into the sections the web's inbox shows.
 
+mod ongoing;
 pub mod screen;
 
 use std::collections::{HashMap, HashSet};
 
+use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
+
+pub use ongoing::{Ongoing, Row};
 
 use crate::account::Snapshot;
 use crate::exchange::{Choice, Exchange, State, TRANSOM};
@@ -26,12 +30,14 @@ pub struct Sending {
 /// one of its recipients. `sending` is a reply the outbox holds, which
 /// the exchange shows in place of its own until the server settles it.
 /// `lost` is a reply of this device's that came after someone else's.
+/// `ending` says the outbox holds an end of it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub exchange: Exchange,
     pub read: Option<bool>,
     pub sending: Option<Sending>,
     pub lost: Option<Sending>,
+    pub ending: bool,
 }
 
 impl Entry {
@@ -76,6 +82,14 @@ impl Entry {
             && self.sending.is_none()
     }
 
+    /// Whether `me` may end the situation for everyone it went to: its
+    /// sender or one of its recipients, while it goes on and no end of
+    /// it waits to be sent.
+    pub fn can_end(&self, me: &str) -> bool {
+        let party = self.exchange.from == me || self.read.is_some();
+        party && self.exchange.going_on() && !self.ending
+    }
+
     /// Whether `me` may withdraw the message: its sender, while it is
     /// open or held.
     pub fn can_withdraw(&self, me: &str) -> bool {
@@ -84,13 +98,23 @@ impl Entry {
 }
 
 /// One row of the inbox: the newest of `entries`, which repeat one alert
-/// under one key.
+/// under one key. `episodes` counts the ongoing situations under its key
+/// that started today, for the row to say how many.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Listing {
     pub entries: Vec<Entry>,
+    pub episodes: usize,
 }
 
 impl Listing {
+    /// A row of `entry` alone.
+    pub fn of(entry: Entry) -> Self {
+        Self {
+            entries: vec![entry],
+            episodes: 0,
+        }
+    }
+
     pub fn entry(&self) -> &Entry {
         &self.entries[0]
     }
@@ -104,9 +128,12 @@ impl Listing {
 }
 
 /// `me`'s inbox, sorted as the web's inbox sorts it. `waiting` holds the
-/// open questions that wait on this person, `unread` the rest of what
-/// they have not read, and `earlier` everything else from the last week,
-/// 50 rows at most, with `older` past that. Each is newest first.
+/// questions that wait on this person, `ongoing` the situations going on
+/// now that do not, `unread` the rest of what they have not read, and
+/// `earlier` everything else from the last week, 50 rows at most, with
+/// `older` past that. Each is newest first, by when its exchange was
+/// last updated. An ongoing exchange that ended is in `earlier`, read or
+/// not.
 ///
 /// The sections leave out each exchange that a later one with the same
 /// key replaced, so a firing alert and its resolution are one row, and
@@ -115,21 +142,28 @@ impl Listing {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Inbox {
     pub waiting: Vec<Entry>,
+    pub ongoing: Ongoing,
     pub unread: Vec<Listing>,
     pub earlier: Vec<Listing>,
     pub older: Vec<Listing>,
-    /// What Mark all read marks: each exchange in `unread`, and each
-    /// replaced one this person never read, which the inbox no longer
-    /// lists.
+    /// What Mark all read marks: each exchange in `unread`, each ended
+    /// one this person never read, and each replaced one this person
+    /// never read, which the inbox no longer lists.
     pub markable: Vec<String>,
 }
 
 impl Inbox {
     /// The sections of `entries` for `me`, a handle with its `@`, at
-    /// `now`.
+    /// `now`, by the days of the computer's time zone.
     pub fn of(me: &str, entries: &[Entry], now: Timestamp) -> Self {
+        Self::at(me, entries, now, &TimeZone::system())
+    }
+
+    /// The sections of `entries` for `me` at `now`, by the days of
+    /// `zone`.
+    pub fn at(me: &str, entries: &[Entry], now: Timestamp, zone: &TimeZone) -> Self {
         let mut entries: Vec<&Entry> = entries.iter().collect();
-        entries.sort_by_key(|entry| std::cmp::Reverse(entry.exchange.created));
+        entries.sort_by_key(|entry| std::cmp::Reverse(entry.exchange.updated()));
         let replaced: HashSet<&str> = entries
             .iter()
             .filter_map(|entry| entry.exchange.replaces.as_deref())
@@ -147,17 +181,29 @@ impl Inbox {
             .copied()
             .filter(|entry| !is_hidden(entry))
             .collect();
+        let today = Episodes::of(&listed, now, zone);
         let waiting: Vec<Entry> = listed
             .iter()
             .filter(|entry| entry.waits_on(me))
             .map(|entry| (*entry).clone())
             .collect();
+        let going_on = |entry: &Entry| !entry.waits_on(me) && entry.exchange.going_on();
+        let ongoing = Ongoing::of(
+            listed
+                .iter()
+                .filter(|entry| going_on(entry))
+                .map(|entry| today.listing(entry)),
+        );
+        let ended = |entry: &Entry| entry.exchange.ongoing && !entry.exchange.going_on();
         let rest = |unread: bool| {
-            collapse(
-                listed
-                    .iter()
-                    .filter(|entry| !entry.waits_on(me) && (entry.read == Some(false)) == unread),
-            )
+            let rows = collapse(listed.iter().filter(|entry| {
+                !entry.waits_on(me)
+                    && !going_on(entry)
+                    && (entry.read == Some(false) && !ended(entry)) == unread
+            }));
+            rows.into_iter()
+                .map(|row| today.count(row))
+                .collect::<Vec<_>>()
         };
         let unread = rest(true);
         let mut earlier = rest(false);
@@ -165,21 +211,24 @@ impl Inbox {
         let shown = earlier
             .iter()
             .take(EARLIER_ROWS)
-            .take_while(|listing| listing.entry().exchange.created >= week_ago)
+            .take_while(|listing| listing.entry().exchange.updated() >= week_ago)
             .count();
         let older = earlier.split_off(shown);
+        let never_read =
+            |entry: &&&Entry| entry.read == Some(false) && (is_replaced(entry) || ended(entry));
         let markable = unread
             .iter()
             .flat_map(Listing::ids)
             .chain(
                 entries
                     .iter()
-                    .filter(|entry| is_replaced(entry) && entry.read == Some(false))
+                    .filter(never_read)
                     .map(|entry| entry.exchange.id.clone()),
             )
             .collect();
         Self {
             waiting,
+            ongoing,
             unread,
             earlier,
             older,
@@ -190,9 +239,85 @@ impl Inbox {
     /// Whether there is nothing in the inbox at all.
     pub fn is_empty(&self) -> bool {
         self.waiting.is_empty()
+            && self.ongoing.count == 0
             && self.unread.is_empty()
             && self.earlier.is_empty()
             && self.older.is_empty()
+    }
+
+    /// What the inbox says when nothing waits and nothing is unread, an
+    /// ongoing situation's update included: `You're all caught up.`, and
+    /// how many things still go on.
+    pub fn caught_up(&self) -> Option<String> {
+        let unread = !self.unread.is_empty() || !self.ongoing.markable.is_empty();
+        if !self.waiting.is_empty() || unread || self.is_empty() {
+            return None;
+        }
+        Some(match self.ongoing.count {
+            0 => "You're all caught up.".to_owned(),
+            1 => "You're all caught up. 1 thing is still going on.".to_owned(),
+            count => format!("You're all caught up. {count} things are still going on."),
+        })
+    }
+}
+
+/// The ongoing situations of each key that started today, by the days
+/// of a time zone, for a row to say how many times its key has started.
+struct Episodes<'a> {
+    today: HashMap<(&'a str, &'a str, &'a str), usize>,
+    date: jiff::civil::Date,
+    zone: &'a TimeZone,
+}
+
+impl<'a> Episodes<'a> {
+    fn of(listed: &[&'a Entry], now: Timestamp, zone: &'a TimeZone) -> Self {
+        let mut episodes = Self {
+            today: HashMap::new(),
+            date: now.to_zoned_datetime(zone.clone()).date(),
+            zone,
+        };
+        for entry in listed {
+            if let Some(key) = episodes.key(entry) {
+                *episodes.today.entry(key).or_default() += 1;
+            }
+        }
+        episodes
+    }
+
+    /// The key `entry` counts under, if it is an ongoing situation that
+    /// started today.
+    fn key(&self, entry: &'a Entry) -> Option<(&'a str, &'a str, &'a str)> {
+        let exchange = &entry.exchange;
+        let key = exchange.message.key.as_deref()?;
+        let started = exchange
+            .started()
+            .to_zoned_datetime(self.zone.clone())
+            .date();
+        (exchange.ongoing && started == self.date).then_some((
+            exchange.from.as_str(),
+            exchange.to.as_str(),
+            key,
+        ))
+    }
+
+    /// A row of an open situation, with every episode of its key today.
+    fn listing(&self, entry: &'a Entry) -> Listing {
+        Listing {
+            episodes: self.key(entry).map_or(0, |key| self.today[&key]),
+            ..Listing::of(entry.clone())
+        }
+    }
+
+    /// `row` with the episodes among its own entries that started today.
+    fn count(&self, row: Listing) -> Listing {
+        Listing {
+            episodes: row
+                .entries
+                .iter()
+                .filter(|entry| self.key(entry).is_some())
+                .count(),
+            ..row
+        }
     }
 }
 
@@ -231,9 +356,7 @@ fn collapse<'a>(entries: impl Iterator<Item = &'a &'a Entry>) -> Vec<Listing> {
     for entry in entries {
         let exchange = &entry.exchange;
         let Some(key) = exchange.message.key.clone() else {
-            rows.push(Listing {
-                entries: vec![(*entry).clone()],
-            });
+            rows.push(Listing::of((*entry).clone()));
             continue;
         };
         let key = (exchange.from.clone(), exchange.to.clone(), key);
@@ -241,200 +364,11 @@ fn collapse<'a>(entries: impl Iterator<Item = &'a &'a Entry>) -> Vec<Listing> {
             rows[row].entries.push((*entry).clone());
         } else {
             keyed.insert(key, rows.len());
-            rows.push(Listing {
-                entries: vec![(*entry).clone()],
-            });
+            rows.push(Listing::of((*entry).clone()));
         }
     }
     rows
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::exchange::testing::{exchange, question};
-
-    fn entry(exchange: Exchange) -> Entry {
-        Entry {
-            read: exchange.read,
-            exchange,
-            sending: None,
-            lost: None,
-        }
-    }
-
-    fn now() -> Timestamp {
-        "2026-11-19T13:00:00Z".parse().unwrap()
-    }
-
-    #[test]
-    fn an_open_question_waits_and_an_unread_notification_is_unread() {
-        let mut read = exchange("c");
-        read.read = Some(true);
-        let entries = [
-            entry(question("a", &["Yes", "No"])),
-            entry(exchange("b")),
-            entry(read),
-        ];
-        let inbox = Inbox::of("@bob", &entries, now());
-        assert_eq!(inbox.waiting[0].exchange.id, "a");
-        assert_eq!(inbox.unread[0].entry().exchange.id, "b");
-        assert_eq!(inbox.earlier[0].entry().exchange.id, "c");
-        assert_eq!(inbox.markable, ["b"]);
-        assert!(!inbox.is_empty());
-    }
-
-    #[test]
-    fn a_queued_answer_stops_a_question_waiting() {
-        let mut answered = entry(question("a", &["Yes", "No"]));
-        answered.sending = Some(Sending {
-            choice: Some("Yes".to_owned()),
-            text: None,
-        });
-        let inbox = Inbox::of("@bob", &[answered], now());
-        assert_eq!(inbox.waiting, Vec::<Entry>::new());
-        assert_eq!(inbox.unread.len(), 1);
-    }
-
-    #[test]
-    fn exchanges_with_one_key_are_one_row_and_a_replaced_one_is_left_out() {
-        let mut first = exchange("a");
-        first.message.key = Some("disk".to_owned());
-        first.state = State::Replaced;
-        let mut second = exchange("b");
-        second.message.key = Some("disk".to_owned());
-        second.replaces = Some("a".to_owned());
-        second.created = "2026-11-19T12:30:00Z".parse().unwrap();
-        let mut third = exchange("c");
-        third.message.key = Some("disk".to_owned());
-        third.created = "2026-11-19T12:45:00Z".parse().unwrap();
-        let inbox = Inbox::of("@bob", &[entry(first), entry(second), entry(third)], now());
-        assert_eq!(inbox.unread.len(), 1);
-        assert_eq!(inbox.unread[0].ids(), ["c", "b"]);
-        assert_eq!(inbox.markable, ["c", "b", "a"]);
-    }
-
-    #[test]
-    fn a_settled_request_from_transom_is_left_out() {
-        let mut request = question("a", &["Allow", "Decline"]);
-        request.from = TRANSOM.to_owned();
-        request.state = State::Replied;
-        assert!(Inbox::of("@bob", &[entry(request)], now()).is_empty());
-    }
-
-    #[test]
-    fn what_is_older_than_a_week_is_older() {
-        let mut old = exchange("a");
-        old.read = Some(true);
-        old.created = "2026-11-01T12:00:00Z".parse().unwrap();
-        let inbox = Inbox::of("@bob", &[entry(old)], now());
-        assert_eq!(inbox.earlier, Vec::<Listing>::new());
-        assert_eq!(inbox.older.len(), 1);
-    }
-
-    #[test]
-    fn a_recipient_may_reply_to_an_open_exchange_once() {
-        let mut asked = entry(question("a", &["Yes", "No"]));
-        assert!(asked.can_reply("@bob"));
-        assert!(!asked.can_reply("@alice"));
-        asked.sending = Some(Sending {
-            choice: Some("Yes".to_owned()),
-            text: None,
-        });
-        assert!(!asked.can_reply("@bob"));
-    }
-
-    #[test]
-    fn someone_who_is_no_recipient_or_too_late_may_not_reply() {
-        let mut watched = entry(question("a", &["Yes", "No"]));
-        watched.read = None;
-        assert!(!watched.can_reply("@carol"));
-        let mut ended = question("b", &["Yes", "No"]);
-        ended.state = State::Expired;
-        assert!(!entry(ended).can_reply("@bob"));
-    }
-
-    #[test]
-    fn the_servers_word_on_waiting_and_replying_comes_before_the_apps_rule() {
-        let mut alert = question("a", &["Silence"]);
-        alert.waiting = Some(false);
-        alert.replyable = Some(false);
-        let alert = entry(alert);
-        assert_eq!(
-            (
-                alert.waits_on("@bob"),
-                alert.can_reply("@bob"),
-                alert.row_choices("@bob").len()
-            ),
-            (false, false, 0)
-        );
-        let mut asked = exchange("b");
-        asked.waiting = Some(true);
-        asked.replyable = Some(true);
-        let asked = entry(asked);
-        assert_eq!(
-            (asked.waits_on("@bob"), asked.can_reply("@bob")),
-            (true, true)
-        );
-    }
-
-    #[test]
-    fn only_the_sender_may_withdraw_and_only_while_it_is_open_or_held() {
-        let mut sent = question("a", &["Yes", "No"]);
-        assert!(entry(sent.clone()).can_withdraw("@alice"));
-        assert!(!entry(sent.clone()).can_withdraw("@bob"));
-        sent.state = State::Pending;
-        assert!(entry(sent.clone()).can_withdraw("@alice"));
-        sent.state = State::Replied;
-        assert!(!entry(sent).can_withdraw("@alice"));
-    }
-
-    /// A snapshot of `@bob`'s inbox with `entries`, loaded and connected.
-    fn snapshot(entries: Vec<Entry>) -> Snapshot {
-        Snapshot {
-            entries,
-            loaded: true,
-            connected: true,
-            ..Snapshot::default()
-        }
-    }
-
-    #[test]
-    fn the_page_draws_the_inbox_and_the_connection() {
-        let drawn = Drawn::of("@bob", &snapshot(vec![entry(exchange("a"))]), now());
-        assert_eq!(drawn.me, "@bob");
-        assert_eq!(drawn.inbox.unread.len(), 1);
-        assert!(drawn.loaded && drawn.connected);
-    }
-
-    #[test]
-    fn the_page_draws_again_when_the_inbox_or_the_minute_changes() {
-        let first = snapshot(vec![entry(exchange("a"))]);
-        let later = now() + SignedDuration::from_secs(60);
-        assert_eq!(
-            Drawn::of("@bob", &first, now()),
-            Drawn::of("@bob", &first, now())
-        );
-        assert_ne!(
-            Drawn::of("@bob", &first, now()),
-            Drawn::of("@bob", &first, later)
-        );
-        let second = snapshot(vec![entry(exchange("a")), entry(exchange("b"))]);
-        assert_ne!(
-            Drawn::of("@bob", &first, now()),
-            Drawn::of("@bob", &second, now())
-        );
-    }
-
-    #[test]
-    fn a_row_offers_up_to_three_choices_without_a_prompt() {
-        let few = entry(question("a", &["Yes", "No"]));
-        assert_eq!(few.row_choices("@bob").len(), 2);
-        let many = entry(question("b", &["1", "2", "3", "4"]));
-        assert_eq!(many.row_choices("@bob"), []);
-        let mut prompted = question("c", &["Yes"]);
-        prompted.message.prompt = Some("Why?".to_owned());
-        assert_eq!(entry(prompted).row_choices("@bob"), []);
-        assert_eq!(few.row_choices("@alice"), []);
-    }
-}
+mod tests;

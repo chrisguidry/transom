@@ -223,3 +223,39 @@ ul.devices { margin: 0; border-top: 1px solid var(--rule); }
 }
 code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 0.9em; background: var(--soft); padding: 0.1em 0.3em; border-radius: 3px; }
 pre code { background: none; padding: 0; }
+/* Ongoing. An update that raised an exchange to urgent has the URGENT tag
+   and says when, in the fire color, and so does an end that no one
+   reported, since a problem may still be there. */
+.tag {
+  flex: none; align-self: center; font-size: 0.6875rem; font-weight: 700; letter-spacing: 0.06em;
+  text-transform: uppercase; line-height: 1.4; padding: 0 0.35rem; border-radius: 3px;
+}
+.tag.urgent { color: var(--fire); border: 1px solid var(--fire); }
+.rose, .ending.fire { color: var(--fire); }
+.meta.situation { margin: 0.75rem 0 0; }
+/* Past three rows, a read row in Ongoing is one line: its title, who it
+   is from with how long it has gone on, and its time. */
+.card.compact > a { min-height: 2.5rem; padding: 0.4rem 0.25rem; align-items: center; }
+.card.compact > a .text, .card.merged summary .text { display: flex; align-items: baseline; gap: 0.5rem; }
+.card.compact > a .line, .card.merged summary .line { display: contents; }
+.card.compact > a .meta, .card.merged summary .meta { order: 1; flex: 0 1 auto; max-width: 50%; }
+.card.compact > a .when, .card.merged summary .when { order: 2; }
+.card.compact > a .avatar, .card.merged summary .avatar { width: 24px; height: 24px; }
+.card.compact > a .avatar.initials, .card.merged summary .avatar.initials { font-size: 0.625rem; }
+.card.compact > a .badge, .card.merged summary .badge { width: 14px; height: 14px; right: -4px; top: -4px; border-width: 1.5px; }
+/* Rows that share a title in a long Ongoing section are one row, which
+   opens to them. */
+.card.merged > details { min-width: 0; }
+.card.merged summary {
+  display: flex; align-items: center; gap: 0.75rem; min-height: 2.5rem;
+  padding: 0.4rem 0.25rem; cursor: pointer; list-style: none; color: var(--muted);
+}
+.card.merged summary::-webkit-details-marker { display: none; }
+.card.merged summary:hover { background: var(--soft); }
+.card.merged .members { border-top: 1px solid var(--rule); margin-left: calc(24px + 0.75rem); }
+.card.merged .members .card:last-child { border-bottom: none; }
+.card.merged > .mark-read { align-self: start; margin-top: 0.4rem; }
+/* Withdraw and End, and End's question, which takes End's place. */
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 1.5rem 0; }
+.end-confirm { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+button.danger { border-color: var(--fire); background: var(--fire); color: var(--accent-ink); }

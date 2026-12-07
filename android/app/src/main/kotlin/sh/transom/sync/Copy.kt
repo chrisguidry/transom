@@ -27,8 +27,8 @@ internal data class Copied(
 }
 
 /**
- * A copied exchange with what this phone holds for it: a reply being sent, a read mark, and a reply
- * that was not used.
+ * A copied exchange with what this phone holds for it: a reply being sent, a read mark, a reply
+ * that was not used, and an end being sent.
  */
 internal data class Row(
     val exchange: Exchange,
@@ -40,17 +40,20 @@ internal data class Row(
     val lost: Boolean,
     val lostChoice: String?,
     val lostText: String?,
+    val lostChanged: Boolean?,
+    val ending: Boolean,
 )
 
 private const val ROWS =
     """
     SELECT e.exchange, e.read, r.exchange IS NOT NULL AS sending, r.choice, r.text,
         m.read AS marked, l.exchange IS NOT NULL AS lost, l.choice AS lostChoice,
-        l.text AS lostText
+        l.text AS lostText, l.changed AS lostChanged, n.exchange IS NOT NULL AS ending
     FROM exchanges e
     LEFT JOIN queued_replies r ON r.exchange = e.id
     LEFT JOIN queued_reads m ON m.exchange = e.id
     LEFT JOIN lost_replies l ON l.exchange = e.id
+    LEFT JOIN queued_ends n ON n.exchange = e.id
     """
 
 @Dao
@@ -90,7 +93,7 @@ internal abstract class CopyDao {
         for (id in ids()) if (id !in kept) drop(id)
         forgetLostToGone()
         for (exchange in listed) {
-            if (!find(exchange.id).endedBefore(exchange)) put(Copied(exchange, exchange.read))
+            if (!find(exchange.id).isNewerThan(exchange)) put(Copied(exchange, exchange.read))
         }
     }
 
@@ -103,7 +106,7 @@ internal abstract class CopyDao {
     @Transaction
     open suspend fun save(exchange: Exchange, name: String) {
         val kept = find(exchange.id)
-        if (kept.endedBefore(exchange)) return
+        if (kept.isNewerThan(exchange)) return
         val read =
             if (kept != null) kept.read?.let { exchange.read ?: it }
             else exchange.read.takeIf { exchange.from != "@$name" || exchange.to == "@$name" }
@@ -112,9 +115,15 @@ internal abstract class CopyDao {
 }
 
 /**
- * Whether the copy has [exchange] as ended while the server describes it as still open or pending.
- * An exchange that ended never opens again, so that description was made before it ended and
- * arrived late, and the copy keeps what it has.
+ * Whether the copy has a later [exchange] than the server's description of it, which was then made
+ * before and arrived late, so the copy keeps what it has: the copy has it as ended while the
+ * description has it open or pending, since an exchange that ended never opens again, the copy has
+ * a later revision of an ongoing exchange, or the copy has a reply to the same revision, which only
+ * a later revision clears.
  */
-private fun Copied?.endedBefore(exchange: Exchange): Boolean =
-    this?.exchange?.state?.isFinal == true && !exchange.state.isFinal
+private fun Copied?.isNewerThan(exchange: Exchange): Boolean {
+    val kept = this?.exchange ?: return false
+    return (kept.state.isFinal && !exchange.state.isFinal) ||
+        kept.revision > exchange.revision ||
+        (kept.revision == exchange.revision && kept.reply != null && exchange.reply == null)
+}

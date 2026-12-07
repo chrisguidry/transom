@@ -28,6 +28,8 @@ pub(crate) struct App {
     pub(crate) wake_gateway: String,
     /// How long exchanges are kept after they end or arrive.
     pub(crate) retention: crate::exchanges::retention::Retention,
+    /// The lease of an ongoing exchange whose send names none.
+    pub(crate) ongoing_ttl: std::time::Duration,
     /// Cancelled when the server is asked to stop. The maintenance pass
     /// then claims no more work, and the live feeds and waiting requests
     /// end, so their clients reconnect to another server.
@@ -58,6 +60,7 @@ impl App {
             retention: crate::exchanges::retention::Retention::new(
                 crate::settings::defaults::retention(),
             ),
+            ongoing_ttl: crate::settings::defaults::ongoing_ttl(),
             stopping: CancellationToken::new(),
             session_checks: crate::signin::refreshing::REFRESH_EVERY,
         }
@@ -71,6 +74,11 @@ impl App {
 
     pub(crate) fn retaining(mut self, retention: std::time::Duration) -> Self {
         self.retention = crate::exchanges::retention::Retention::new(retention);
+        self
+    }
+
+    pub(crate) fn leasing_for(mut self, ongoing_ttl: std::time::Duration) -> Self {
+        self.ongoing_ttl = ongoing_ttl;
         self
     }
 

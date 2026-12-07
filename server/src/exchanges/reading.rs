@@ -7,11 +7,12 @@ use bytes::Bytes;
 
 use super::attachments::Attachment;
 use super::fields::{Document, Fields, is_field};
-use super::message::Message;
 
+/// A send as it arrived: its fields from every source, merged but not yet
+/// made a message, since an end gives only the fields it changes.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Incoming {
-    pub(crate) message: Message,
+    pub(crate) fields: Fields,
     pub(crate) attachments: Vec<Attachment>,
 }
 
@@ -119,30 +120,29 @@ pub(crate) async fn read(
         })
         .unwrap_or_default();
     let from_query = Fields::from_pairs(&query_pairs)?;
-    let message = from_body
+    let fields = from_body
         .merge(from_query)?
-        .merge(Fields::from_headers(headers)?)?
-        .into_message()?;
+        .merge(Fields::from_headers(headers)?)?;
     Ok(Incoming {
-        message,
+        fields,
         attachments,
     })
 }
 
-/// A reply as a JSON or YAML body carries it.
-#[derive(serde::Deserialize)]
+/// A reply as a JSON or YAML body carries it, and as a reply is read
+/// from any form: a choice, text, or both, and for an ongoing exchange,
+/// the revision it answers.
+#[derive(Debug, Default, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ReplyDocument {
-    choice: Option<String>,
-    text: Option<String>,
+pub(crate) struct Replied {
+    pub(crate) choice: Option<String>,
+    pub(crate) text: Option<String>,
+    pub(crate) revision: Option<u64>,
 }
 
-/// Reads a reply's `choice` and `text` from its request body: JSON, YAML,
-/// a form, or plain text or Markdown, which is the text.
-pub(crate) fn read_reply(
-    headers: &HeaderMap,
-    body: &Bytes,
-) -> Result<(Option<String>, Option<String>), String> {
+/// Reads a reply's `choice`, `text`, and `revision` from its request body:
+/// JSON, YAML, a form, or plain text or Markdown, which is the text.
+pub(crate) fn read_reply(headers: &HeaderMap, body: &Bytes) -> Result<Replied, String> {
     let content_type = headers
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
@@ -154,34 +154,35 @@ pub(crate) fn read_reply(
         .trim()
         .to_ascii_lowercase();
     let document = match essence.as_str() {
-        "application/json" => serde_json::from_slice::<ReplyDocument>(body)
+        "application/json" => serde_json::from_slice::<Replied>(body)
             .map_err(|error| format!("the JSON body is not a reply: {error}"))?,
         "application/yaml" | "application/x-yaml" | "text/yaml" => {
             let text = utf8(body)?;
-            serde_saphyr::from_str::<ReplyDocument>(text)
+            serde_saphyr::from_str::<Replied>(text)
                 .map_err(|error| format!("the YAML body is not a reply: {error}"))?
         }
         "application/x-www-form-urlencoded"
             if url::form_urlencoded::parse(body)
-                .all(|(name, _)| name == "choice" || name == "text") =>
+                .all(|(name, _)| matches!(&*name, "choice" | "text" | "revision")) =>
         {
-            let mut document = ReplyDocument {
-                choice: None,
-                text: None,
-            };
+            let mut document = Replied::default();
             for (name, value) in url::form_urlencoded::parse(body) {
-                if name == "choice" {
-                    document.choice = Some(value.into_owned());
-                } else {
-                    document.text = Some(value.into_owned());
+                match &*name {
+                    "choice" => document.choice = Some(value.into_owned()),
+                    "text" => document.text = Some(value.into_owned()),
+                    _ => {
+                        document.revision = Some(value.parse().map_err(|_| {
+                            format!("revision must be a whole number, not {value:?}")
+                        })?);
+                    }
                 }
             }
             document
         }
-        _ => ReplyDocument {
-            choice: None,
+        _ => Replied {
             text: Some(utf8(body)?.to_owned()).filter(|text| !text.is_empty()),
+            ..Replied::default()
         },
     };
-    Ok((document.choice, document.text))
+    Ok(document)
 }

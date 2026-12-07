@@ -12,6 +12,7 @@ use url::Url;
 
 use super::Heard;
 use crate::exchange::{Exchange, Reply};
+use crate::inbox::Sending;
 
 /// Why a request did not succeed.
 #[derive(Debug)]
@@ -107,6 +108,9 @@ pub enum Replied {
     Accepted(Box<Exchange>),
     /// Someone else replied first, with this: the first reply wins.
     Lost(Box<Reply>),
+    /// The reply answered a revision that a later one replaced before
+    /// the reply arrived.
+    Stale,
 }
 
 /// An identity as `GET /@{name}` describes it.
@@ -248,26 +252,45 @@ impl Client {
         Ok(listed.exchanges)
     }
 
-    /// Replies to exchange `id` with `choice`, a choice's key, and
-    /// `text`, at least one of them. Repeating the same reply is safe, so
-    /// a queued reply can be sent again.
+    /// Replies to exchange `id` with what `sending` says, a choice's key,
+    /// text, or both, to its `revision` when it is ongoing. Repeating the
+    /// same reply is safe, so a queued reply can be sent again.
     pub async fn reply(
         &self,
         id: &str,
-        choice: Option<&str>,
-        text: Option<&str>,
+        sending: &Sending,
+        revision: Option<u64>,
     ) -> Result<Replied, Failure> {
+        let mut reply = json!({ "choice": sending.choice, "text": sending.text });
+        if let Some(revision) = revision {
+            reply["revision"] = json!(revision);
+        }
         let request = self
             .request(Method::PUT, self.url(&["exchanges", id, "reply"]))
-            .json(&json!({ "choice": choice, "text": text }));
+            .json(&reply);
         match self.json(request).await {
             Ok(exchange) => Ok(Replied::Accepted(Box::new(exchange))),
             Err(Failure::Refused {
                 winner: Some(winner),
                 ..
             }) => Ok(Replied::Lost(winner)),
+            // The server says so only in its words, which name the
+            // revision; no other refusal of a reply does.
+            Err(Failure::Refused {
+                status: 409,
+                reason,
+                winner: None,
+            }) if revision.is_some() && reason.contains("revision") => Ok(Replied::Stale),
             Err(failure) => Err(failure),
         }
+    }
+
+    /// Ends the ongoing exchange `id` for everyone it was sent to, and
+    /// returns it, or `None` when it had already ended.
+    pub async fn end(&self, id: &str) -> Result<Option<Box<Exchange>>, Failure> {
+        let request = self.request(Method::POST, self.url(&["exchanges", id, "end"]));
+        let ended: serde_json::Value = self.json(request).await?;
+        Ok(serde_json::from_value(ended).ok().map(Box::new))
     }
 
     /// Takes back the message of exchange `id`, which only its sender
@@ -296,7 +319,8 @@ impl Client {
     }
 
     /// The bytes of the picture at `url`, which the server gives as an
-    /// identity's `…_picture`. Only its path and version are taken, and
+    /// identity's `…_picture` or as an attachment's `url`, each of which
+    /// names its version. Only its path and query are taken, and
     /// asked of this client's own server, so the token never goes
     /// anywhere else.
     pub async fn picture(&self, url: &str) -> Result<Vec<u8>, Failure> {
@@ -305,13 +329,6 @@ impl Client {
         own.set_path(given.path());
         own.set_query(given.query());
         let response = self.send(self.request(Method::GET, own)).await?;
-        Ok(response.bytes().await?.to_vec())
-    }
-
-    /// The bytes of `name`, an image attached to exchange `id`.
-    pub async fn attachment(&self, id: &str, name: &str) -> Result<Vec<u8>, Failure> {
-        let url = self.url(&["exchanges", id, "attachments", name]);
-        let response = self.send(self.request(Method::GET, url)).await?;
         Ok(response.bytes().await?.to_vec())
     }
 

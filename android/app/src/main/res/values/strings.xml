@@ -5,6 +5,17 @@
     <string name="inbox_empty">Nothing here yet. Messages sent to \@%1$s show up here.</string>
     <string name="inbox_caught_up">You\'re all caught up.</string>
     <string name="inbox_waiting">Waiting on you · %1$d</string>
+    <string name="inbox_ongoing">Ongoing · %1$d</string>
+    <plurals name="inbox_caught_up_ongoing">
+        <item quantity="one">You\'re all caught up. %1$d thing is still going on.</item>
+        <item quantity="other">You\'re all caught up. %1$d things are still going on.</item>
+    </plurals>
+    <plurals name="inbox_more_ongoing">
+        <item quantity="one">Show %1$d more ongoing</item>
+        <item quantity="other">Show %1$d more ongoing</item>
+    </plurals>
+    <string name="inbox_merged">%1$s × %2$d</string>
+    <string name="inbox_urgent">URGENT</string>
     <string name="inbox_unread_count">Unread · %1$d</string>
     <string name="inbox_earlier">Earlier</string>
     <string name="inbox_read">Read</string>
@@ -26,6 +37,10 @@
     <string name="prompt">Add a note, if you like</string>
     <string name="reply">Reply</string>
     <string name="withdraw">Withdraw</string>
+    <string name="end">End</string>
+    <string name="end_for">End for %1$s?</string>
+    <string name="end_for_group">End for everyone in %1$s?</string>
+    <string name="end_cancel">Cancel</string>
     <string name="withdraw_failed">The question couldn\'t be withdrawn. Check your connection and try again.</string>
     <string name="menu">Menu</string>
     <string name="sign_out">Sign out</string>

@@ -1,6 +1,6 @@
 {
   "name": "transom",
-  "description": "Send a person notifications, ask them questions they answer from a phone or a browser, read and answer an inbox, set up an agent's identity, run and troubleshoot a transom server, install its apps, and connect it to claude.ai.",
+  "description": "Send a person notifications, ask them questions they answer from a phone or a browser, report situations that last until they end, read and answer an inbox, set up an agent's identity, run and troubleshoot a transom server, install its apps, and connect it to claude.ai.",
   "author": {
     "name": "Chris Guidry",
     "url": "https://github.com/chrisguidry"

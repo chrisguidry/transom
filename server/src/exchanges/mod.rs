@@ -12,7 +12,8 @@ mod links;
 pub(crate) mod listing;
 pub(crate) mod marking;
 pub(crate) mod message;
-mod reading;
+pub(crate) mod ongoing;
+pub(crate) mod reading;
 pub(crate) mod records;
 mod repeats;
 mod replacing;
@@ -27,12 +28,12 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::http::StatusCode;
-use axum::routing::get;
+use axum::routing::{get, post};
 use serde_json::{Value, json};
 
 use crate::app::{App, Failure};
 use crate::identities::records as identities;
-pub(crate) use consent::invite;
+pub(crate) use consent::{invitation, invite};
 pub(crate) use expiry::run as expire;
 pub(crate) use listing::list;
 use records::{Exchange, Found};
@@ -44,8 +45,11 @@ pub(crate) fn router() -> Router<Arc<App>> {
         .route("/exchanges/{id}", get(legs::show))
         .route(
             "/exchanges/{id}/message",
-            get(legs::message).delete(legs::withdraw),
+            get(legs::message)
+                .delete(legs::withdraw)
+                .patch(ongoing::patch),
         )
+        .route("/exchanges/{id}/end", post(ongoing::ending::end))
         .route(
             "/exchanges/{id}/reply",
             get(legs::reply).put(legs::put_reply),
@@ -97,12 +101,17 @@ fn timestamp(milliseconds: i64) -> String {
 /// Names a party to an exchange in `view`: its handle under `field`, as
 /// `"@chris"`, and its display name and picture URL, or null for each it
 /// has not set, under the same name with `_name` and `_picture`.
-async fn party(app: &App, view: &mut Value, field: &str, id: &str) -> Result<(), Failure> {
+async fn party(
+    app: &App,
+    view: &mut Value,
+    field: &str,
+    id: &str,
+) -> Result<identities::Identity, Failure> {
     let identity = identities::identity(&app.store, id).await?;
     view[field] = json!(format!("@{}", identity.name));
     view[format!("{field}_name")] = json!(identity.display_name);
     view[format!("{field}_picture")] = json!(crate::identities::pictures::url(app, &identity));
-    Ok(())
+    Ok(identity)
 }
 
 /// The reply as JSON, naming who replied.
@@ -137,7 +146,44 @@ fn message_view(exchange: &Exchange, viewer: &str) -> Value {
     view
 }
 
-/// The whole exchange as JSON, as `viewer` sees it.
+/// Who ended an ongoing exchange, as the view names them: `sender`,
+/// `deadline`, or the handle of the recipient who ended it.
+async fn ender(app: &App, ended_by: &str) -> Result<String, Failure> {
+    Ok(match ended_by {
+        "sender" | "deadline" => ended_by.to_owned(),
+        id => format!("@{}", identities::identity(&app.store, id).await?.name),
+    })
+}
+
+/// The whole exchange as JSON, as `viewer` sees it. Every exchange has
+/// these fields, so a client reads one shape:
+///
+/// - `ongoing`: whether it is an ongoing exchange, about a situation that
+///   lasts until it ends.
+/// - `started`: when the situation started, which its sender may give;
+///   the time it was sent for an exchange that is not ongoing.
+/// - `updated`: when its latest revision was written, which its end sets
+///   to `ended`; the time it was sent for an exchange that is not ongoing.
+/// - `revision`: 1 at the start, and one more for each update, end, and
+///   lapsed reply. A client that holds a later revision drops an earlier
+///   one.
+/// - `until`: the known end its sender gave, or null. It stays after the
+///   end, so a client can say how early it ended.
+/// - `ended`: when an ongoing exchange ended, or null.
+/// - `ended_by`: who ended it: `sender`, the handle of the recipient who
+///   ended it, such as `@chris`, or `deadline` when its lease ran out; or
+///   null.
+/// - `alerted`: the latest revision that made a sound. A client sounds
+///   when it is higher than the revision it last sounded for.
+/// - `alerted_at`: when that revision was written.
+/// - `to_group`: whether `to` names a group, so a client can say whom an
+///   end reaches: everyone in the group, or the one person.
+/// - `waiting`: whether it waits on the viewer, for "Waiting on you".
+/// - `replyable`: whether the viewer may reply now: it is an open
+///   question to the viewer, and its current revision has no reply.
+///
+/// An attachment's `url` names the revision it belongs to, for an ongoing
+/// exchange, since attachments are served as immutable.
 pub(crate) async fn view(app: &App, exchange: &Exchange, viewer: &str) -> Result<Value, Failure> {
     let reply = match &exchange.reply {
         Some(reply) => reply_view(app, reply).await?,
@@ -161,7 +207,8 @@ pub(crate) async fn view(app: &App, exchange: &Exchange, viewer: &str) -> Result
         "replyable": replying::replyable(exchange, is_recipient(app, exchange, viewer).await?),
     });
     party(app, &mut view, "from", &exchange.sender).await?;
-    party(app, &mut view, "to", &exchange.recipient).await?;
+    let to = party(app, &mut view, "to", &exchange.recipient).await?;
+    view["to_group"] = json!(to.kind == identities::Kind::Group);
     if let Some(expires) = exchange.expires {
         view["expires"] = json!(timestamp(expires));
     }
@@ -171,16 +218,49 @@ pub(crate) async fn view(app: &App, exchange: &Exchange, viewer: &str) -> Result
     if exchange.repeats > 0 {
         view["repeats"] = json!(exchange.repeats);
     }
+    situation(app, exchange, &mut view).await?;
     let url = view["url"].as_str().unwrap_or_default().to_owned();
+    let revision = match &exchange.lasting {
+        Some(lasting) => format!("?revision={}", lasting.revision),
+        None => String::new(),
+    };
     for attachment in view["message"]["attachments"]
         .as_array_mut()
         .into_iter()
         .flatten()
     {
         let name = attachment["name"].as_str().unwrap_or_default().to_owned();
-        attachment["url"] = json!(format!("{url}/attachments/{name}"));
+        attachment["url"] = json!(format!("{url}/attachments/{name}{revision}"));
     }
     Ok(view)
+}
+
+/// Adds what the view says of the situation an exchange is about, as
+/// [`view`] lists, to `view`.
+async fn situation(app: &App, exchange: &Exchange, view: &mut Value) -> Result<(), Failure> {
+    let created = exchange.created;
+    let lasting = exchange.lasting.clone().unwrap_or(records::Lasting {
+        started: created,
+        updated: created,
+        revision: 1,
+        alerted: 1,
+        alerted_at: created,
+        ..records::Lasting::default()
+    });
+    let ended_by = match &lasting.ended_by {
+        Some(ended_by) => json!(ender(app, ended_by).await?),
+        None => Value::Null,
+    };
+    view["ongoing"] = json!(exchange.lasting.is_some());
+    view["started"] = json!(timestamp(lasting.started));
+    view["updated"] = json!(timestamp(lasting.updated));
+    view["revision"] = json!(lasting.revision);
+    view["until"] = json!(lasting.until.map(timestamp));
+    view["ended"] = json!(lasting.ended.map(timestamp));
+    view["ended_by"] = ended_by;
+    view["alerted"] = json!(lasting.alerted);
+    view["alerted_at"] = json!(timestamp(lasting.alerted_at));
+    Ok(())
 }
 
 /// Deletes every exchange a deleted group received.

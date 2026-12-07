@@ -1,8 +1,13 @@
 //! The MCP server at `/mcp`: tools that send, ask, check, reply, withdraw,
-//! list, and mark read, for agents. Each tool calls the same functions as the HTTP
+//! list, and mark read, that list and end situations that last, and that
+//! join a group, for agents. Each tool calls the same functions as the HTTP
 //! routes, and an MCP request signs in with the same bearer token, so an
 //! agent's MCP calls and its HTTP calls are one identity.
 
+mod groups;
+mod reading;
+mod sending;
+mod situations;
 #[cfg(test)]
 mod tests;
 
@@ -14,26 +19,15 @@ use axum::extract::{Request, State};
 use axum::http::request::Parts;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use rmcp::handler::server::tool::Extension;
-use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{
-    CallToolResult, ContentBlock, ProgressNotificationParam, ServerCapabilities, ServerConfig,
-};
-use rmcp::service::RequestContext;
+use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::model::{CallToolResult, ContentBlock, ServerCapabilities, ServerConfig};
 use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
-use rmcp::{ErrorData, RoleServer, ServerHandler, tool, tool_handler, tool_router};
-use schemars::JsonSchema;
-use serde::Deserialize;
+use rmcp::{ErrorData, ServerHandler, tool_handler};
 
 use crate::app::{App, Failure};
-use crate::exchanges::fields::{Document, Fields};
-use crate::exchanges::listing::{Filters, inbox};
-use crate::exchanges::marking::{self, Marking};
-use crate::exchanges::{legs, sending, view, visible};
+use crate::identities::caller;
 use crate::identities::records::Identity;
-use crate::identities::{Resolved, caller, resolve};
-use crate::metrics::Via;
 use crate::signin::Verified;
 use crate::signin::metadata::Resource;
 
@@ -127,119 +121,13 @@ fn result(outcome: Result<serde_json::Value, Failure>) -> CallToolResult {
     }
 }
 
-#[derive(Deserialize, JsonSchema)]
-pub(crate) struct Ask {
-    /// Who to ask: a name such as @chris or @household.
-    to: String,
-    /// How many seconds to wait for the reply before returning. Without it,
-    /// the tool returns at once, and the reply reaches your webhook.
-    wait: Option<u64>,
-    #[serde(flatten)]
-    message: Document,
+/// The exchange's id from what a tool was given: its id, or its URL,
+/// which every result and `going_on` row carries.
+fn exchange_id(given: &str) -> &str {
+    let given = given.trim().trim_end_matches('/');
+    given.rsplit_once("/exchanges/").map_or(given, |(_, id)| id)
 }
 
-#[derive(Deserialize, JsonSchema)]
-pub(crate) struct Check {
-    /// The exchange's id.
-    exchange: String,
-    /// How many seconds to wait for it to end before returning.
-    wait: Option<u64>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-pub(crate) struct ReplyTo {
-    /// The exchange's id.
-    exchange: String,
-    /// The id or label of one of its choices.
-    choice: Option<String>,
-    /// A typed reply.
-    text: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-pub(crate) struct Withdraw {
-    /// The exchange's id.
-    exchange: String,
-}
-
-#[derive(Deserialize, JsonSchema)]
-pub(crate) struct Inbox {
-    /// Only exchanges in this state: pending, open, replied, expired,
-    /// withdrawn, declined, or replaced.
-    state: Option<String>,
-    /// Only questions, or only notifications.
-    question: Option<bool>,
-    /// Only what you have, or have not, read.
-    read: Option<bool>,
-    /// How many to return, newest first: 50 unless you say.
-    limit: Option<usize>,
-}
-
-impl Tools {
-    async fn send(
-        &self,
-        caller: &Identity,
-        issuer: &str,
-        to: &str,
-        mut document: Document,
-    ) -> Result<crate::exchanges::records::Exchange, Failure> {
-        let recipient = match resolve(&self.app, to).await? {
-            Resolved::Current(identity) => identity,
-            Resolved::Moved(_) => {
-                return Err(Failure::new(
-                    axum::http::StatusCode::NOT_FOUND,
-                    format!("{to} has a new name"),
-                ));
-            }
-        };
-        let refused = |reason| Failure::new(axum::http::StatusCode::BAD_REQUEST, reason);
-        let attachments = document.take_attachments().map_err(refused)?;
-        let message = Fields::try_from(document)
-            .and_then(Fields::into_message)
-            .map_err(refused)?;
-        sending::deliver(
-            &self.app,
-            caller,
-            &recipient,
-            message,
-            attachments,
-            issuer,
-            Via::Mcp,
-        )
-        .await
-    }
-
-    /// Waits up to `wait` for the exchange to end, telling the client it is
-    /// still waiting as it goes.
-    async fn wait_for_end(
-        &self,
-        id: &str,
-        viewer: &str,
-        wait: Duration,
-        context: &RequestContext<RoleServer>,
-    ) -> Result<serde_json::Value, Failure> {
-        let token = context.meta.get_progress_token();
-        let mut waited = Duration::ZERO;
-        // A server that stops returns the exchange as it stands, for the
-        // client to check again on another server.
-        while waited < wait && !self.app.stopping.is_cancelled() {
-            let step = self.progress_every.min(wait.saturating_sub(waited));
-            if let Some(exchange) = sending::until_ended(&self.app, id, step).await? {
-                return view(&self.app, &exchange, viewer).await;
-            }
-            waited += step;
-            if let Some(token) = token.clone() {
-                let progress = ProgressNotificationParam::new(token, waited.as_secs_f64())
-                    .with_total(wait.as_secs_f64())
-                    .with_message("waiting for a reply");
-                let _ = context.peer.notify_progress(progress).await;
-            }
-        }
-        view(&self.app, &visible(&self.app, id, viewer).await?, viewer).await
-    }
-}
-
-#[tool_router]
 impl Tools {
     pub(crate) fn new(app: Arc<App>, progress_every: Duration) -> Self {
         Self {
@@ -248,157 +136,9 @@ impl Tools {
         }
     }
 
-    #[tool(
-        description = "Ask someone a question and, if you like, wait for the reply. \
-        Offer choices, a prompt for a typed answer, or both. Ask one thing at a time, and put \
-        what the person needs to decide in the body. Use this to interrupt someone for a decision; \
-        use notify to inform them."
-    )]
-    async fn ask(
-        &self,
-        Parameters(ask): Parameters<Ask>,
-        Extension(parts): Extension<Parts>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let caller = caller_of(&parts)?;
-        let outcome = async {
-            let exchange = self
-                .send(&caller, issuer_of(&parts), &ask.to, ask.message)
-                .await?;
-            match ask.wait {
-                Some(seconds) => {
-                    self.wait_for_end(
-                        &exchange.id,
-                        &caller.id,
-                        Duration::from_secs(seconds),
-                        &context,
-                    )
-                    .await
-                }
-                None => view(&self.app, &exchange, &caller.id).await,
-            }
-        };
-        Ok(result(outcome.await))
-    }
-
-    #[tool(
-        description = "Tell someone something that needs no answer, such as a status \
-        update or a finished task. They can still reply if they want to."
-    )]
-    async fn notify(
-        &self,
-        Parameters(ask): Parameters<Ask>,
-        Extension(parts): Extension<Parts>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let caller = caller_of(&parts)?;
-        let outcome = async {
-            let exchange = self
-                .send(&caller, issuer_of(&parts), &ask.to, ask.message)
-                .await?;
-            view(&self.app, &exchange, &caller.id).await
-        };
-        Ok(result(outcome.await))
-    }
-
-    #[tool(
-        description = "Check an exchange's state and reply, and, if you like, wait for it to end."
-    )]
-    async fn check(
-        &self,
-        Parameters(check): Parameters<Check>,
-        Extension(parts): Extension<Parts>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let caller = caller_of(&parts)?;
-        let outcome = async {
-            let exchange = visible(&self.app, &check.exchange, &caller.id).await?;
-            match check.wait {
-                Some(seconds) if !exchange.state.is_final() => {
-                    self.wait_for_end(
-                        &exchange.id,
-                        &caller.id,
-                        Duration::from_secs(seconds),
-                        &context,
-                    )
-                    .await
-                }
-                _ => view(&self.app, &exchange, &caller.id).await,
-            }
-        };
-        Ok(result(outcome.await))
-    }
-
-    #[tool(
-        description = "Reply to an exchange in your inbox, with one of its choices, text, or both."
-    )]
-    async fn reply(
-        &self,
-        Parameters(reply): Parameters<ReplyTo>,
-        Extension(parts): Extension<Parts>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let caller = caller_of(&parts)?;
-        let outcome = async {
-            let exchange = legs::reply_as(
-                &self.app,
-                &caller.id,
-                &reply.exchange,
-                reply.choice,
-                reply.text,
-                false,
-            )
-            .await?;
-            view(&self.app, &exchange, &caller.id).await
-        };
-        Ok(result(outcome.await))
-    }
-
-    #[tool(description = "Take back a question you asked that no longer needs an answer.")]
-    async fn withdraw(
-        &self,
-        Parameters(withdraw): Parameters<Withdraw>,
-        Extension(parts): Extension<Parts>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let caller = caller_of(&parts)?;
-        let outcome = async {
-            let exchange = legs::withdraw_as(&self.app, &caller.id, &withdraw.exchange).await?;
-            view(&self.app, &exchange, &caller.id).await
-        };
-        Ok(result(outcome.await))
-    }
-
-    #[tool(description = "List your exchanges, sent and received, newest first.")]
-    async fn inbox(
-        &self,
-        Parameters(filters): Parameters<Inbox>,
-        Extension(parts): Extension<Parts>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let caller = caller_of(&parts)?;
-        let filters = Filters {
-            state: filters.state,
-            read: filters.read,
-            question: filters.question,
-            limit: filters.limit.or(Some(LISTED)),
-        };
-        let outcome = async {
-            Ok(serde_json::json!({ "exchanges": inbox(&self.app, &caller, &filters).await? }))
-        };
-        Ok(result(outcome.await))
-    }
-
-    #[tool(
-        description = "Mark exchanges you received read: by their ids, or every one up to a time."
-    )]
-    async fn mark_read(
-        &self,
-        Parameters(marking): Parameters<Marking>,
-        Extension(parts): Extension<Parts>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let caller = caller_of(&parts)?;
-        let outcome = async {
-            let read = marking::mark_read(&self.app, &caller, marking).await?;
-            Ok(serde_json::json!({ "read": read }))
-        };
-        Ok(result(outcome.await))
+    /// Every tool, from the router of each domain.
+    fn tool_router() -> ToolRouter<Self> {
+        sending::routes() + Self::reading() + Self::situations() + Self::groups()
     }
 }
 
@@ -412,7 +152,9 @@ impl ServerHandler for Tools {
              back, and tell them things that need no answer. Ask when you need a decision you \
              cannot make yourself; put what they need to decide in the body. To stop instead of \
              waiting, ask without wait and keep the exchange's url: transom posts the reply to \
-             your identity's webhook with that url, so whatever wakes you can match it.",
+             your identity's webhook with that url, so whatever wakes you can match it. A \
+             situation that lasts, such as an outage or planned maintenance, is a notify with \
+             ongoing: true until it ends; going_on lists the ones happening now.",
         )
     }
 }

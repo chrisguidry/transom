@@ -82,7 +82,15 @@ async fn an_identitys_list_is_its_own() {
 async fn a_members_list_includes_its_groups_exchanges() {
     let pair = pair().await;
     request(&pair.app, "PUT", "/@household", &pair.recipient, &[], "").await;
-    let (_, sent) = send(&pair.app, &pair.sender, "/@household", &[], "Dinner at 6").await;
+    let prompt = [("prompt", "")];
+    let (_, sent) = send(
+        &pair.app,
+        &pair.sender,
+        "/@household",
+        &prompt,
+        "Dinner at 6?",
+    )
+    .await;
     let id = sent["id"].as_str().unwrap().to_owned();
     super::decide(&pair.app, &pair.recipient, "household", "allow").await;
     let (_, mine) = list(&pair, &pair.recipient, "/@chris/exchanges").await;

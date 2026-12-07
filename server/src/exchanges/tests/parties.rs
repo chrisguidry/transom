@@ -67,3 +67,14 @@ async fn each_party_has_its_display_name_and_picture_beside_its_handle() {
         ]
     );
 }
+
+#[tokio::test]
+async fn the_view_says_whether_it_went_to_a_group() {
+    let (app, _, spouse) = super::household().await;
+    let (_, to_group) = send(&app, &spouse, "/@household", &[], "dinner?").await;
+    let (_, to_chris) = send(&app, &spouse, "/@chris", &[], "dinner?").await;
+    assert_eq!(
+        (to_group["to_group"].clone(), to_chris["to_group"].clone()),
+        (json!(true), json!(false))
+    );
+}

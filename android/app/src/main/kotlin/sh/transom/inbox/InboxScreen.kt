@@ -60,11 +60,11 @@ class InboxActions(
 )
 
 /**
- * [name]'s [inbox], as the web's: headed with the `@name`, then what waits on this person, what
- * they have not read, under Mark all read, and everything earlier, each newest first, and the older
- * rows behind "Show older". [inbox] is `null` until the phone's copy is first read. [pictures]
- * draws each row's picture. Marking read, by a swipe or by Mark all read, offers Undo for six
- * seconds.
+ * [name]'s [inbox], as the web's: headed with the `@name`, then what waits on this person, the
+ * situations still going on, what they have not read, under Mark all read, and everything earlier,
+ * each newest first, and the older rows behind "Show older". [inbox] is `null` until the phone's
+ * copy is first read. [pictures] draws each row's picture. Marking read, by a swipe or by Mark all
+ * read, offers Undo for six seconds.
  */
 @Composable
 fun InboxScreen(
@@ -123,6 +123,14 @@ private fun Sections(
     val earlier = stringResource(R.string.inbox_earlier)
     val markAll = stringResource(R.string.mark_all_read)
     var older by rememberSaveable { mutableStateOf(false) }
+    var allOngoing by rememberSaveable { mutableStateOf(false) }
+    var merged by rememberSaveable { mutableStateOf(listOf<String>()) }
+    val opened = Opened(allOngoing, { allOngoing = true }, merged.toSet(), { merged = merged + it })
+    val going = inbox?.ongoing?.entries?.size ?: 0
+    val caughtUp =
+        if (going > 0) pluralStringResource(R.plurals.inbox_caught_up_ongoing, going, going)
+        else stringResource(R.string.inbox_caught_up)
+    val empty = stringResource(R.string.inbox_empty, name)
     val showOlder =
         pluralStringResource(
             R.plurals.inbox_older,
@@ -136,24 +144,28 @@ private fun Sections(
         val shown = inbox ?: return@LazyColumn
         val note =
             when {
-                shown.isEmpty -> R.string.inbox_empty
-                shown.waiting.isEmpty() && shown.unread.isEmpty() -> R.string.inbox_caught_up
+                shown.isEmpty -> empty
+                // Caught up means nothing at all is unread, the situations going on included.
+                shown.waiting.isEmpty() &&
+                    shown.unread.isEmpty() &&
+                    shown.ongoing.markable.isEmpty() -> caughtUp
                 else -> null
             }
-        note?.let { item { Note(stringResource(it, name)) } }
+        note?.let { item { Note(it) } }
         section(waiting, shown.waiting.map { Listing(listOf(it)) }) {
-            InboxRow(it, name, waiting = true, pictures, shown.now, actions)
+            InboxRow(it, name, waiting = true, pictures, shown, actions)
         }
+        ongoingSection(name, shown, pictures, actions, opened)
         section(unread, shown.unread, { MarkAll(markAll) { actions.onRead(shown.markable) } }) {
-            InboxRow(it, name, waiting = false, pictures, shown.now, actions)
+            InboxRow(it, name, waiting = false, pictures, shown, actions)
         }
         section(earlier, shown.earlier) {
-            InboxRow(it, name, waiting = false, pictures, shown.now, actions)
+            InboxRow(it, name, waiting = false, pictures, shown, actions)
         }
         if (shown.older.isNotEmpty()) {
             if (older) {
                 items(shown.older, key = { it.entry.exchange.id }) {
-                    InboxRow(it, name, waiting = false, pictures, shown.now, actions)
+                    InboxRow(it, name, waiting = false, pictures, shown, actions)
                 }
             } else {
                 item {
@@ -185,7 +197,7 @@ private fun Note(text: String) {
 
 /** Mark all read, as a text button in the accent beside its section's label. */
 @Composable
-private fun MarkAll(text: String, onClick: () -> Unit) {
+internal fun MarkAll(text: String, onClick: () -> Unit) {
     Text(
         text,
         Modifier.clickable(onClick = onClick)
@@ -208,22 +220,24 @@ private fun LazyListScope.section(
     row: @Composable (Listing) -> Unit,
 ) {
     if (listings.isEmpty()) return
-    item(key = label.substringBefore(" · ")) {
-        Column {
-            Row(
-                Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                SectionLabel(
-                    label,
-                    Modifier.weight(1f).semantics {
-                        contentDescription = label.replace(" · ", ", ")
-                    },
-                )
-                action?.invoke()
-            }
-            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
-        }
-    }
+    item(key = label.substringBefore(" · ")) { SectionHeader(label, action) }
     items(listings, key = { it.entry.exchange.id }) { row(it) }
+}
+
+/** A section's [label], with [action] beside it, ruled below. */
+@Composable
+internal fun SectionHeader(label: String, action: (@Composable () -> Unit)?) {
+    Column {
+        Row(
+            Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SectionLabel(
+                label,
+                Modifier.weight(1f).semantics { contentDescription = label.replace(" · ", ", ") },
+            )
+            action?.invoke()
+        }
+        HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
+    }
 }

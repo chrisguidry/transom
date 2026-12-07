@@ -6,6 +6,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.HttpUrl
@@ -55,16 +56,42 @@ class Client(
 
     /**
      * Replies to exchange [id] with [choice], a choice's key or label, and [text], at least one of
-     * them. Repeating the same reply is safe, so a reply queued offline can be sent again.
+     * them. Repeating the same reply is safe, so a reply queued offline can be sent again. With
+     * [revision], the reply answers that revision of an ongoing exchange, and the server refuses it
+     * with a 409 once a later one has replaced it.
      */
-    suspend fun reply(id: String, choice: String? = null, text: String? = null): Replied {
-        val body = TransomJson.encodeToString(ReplyBody(choice, text)).toRequestBody(JSON)
+    suspend fun reply(
+        id: String,
+        choice: String? = null,
+        text: String? = null,
+        revision: Int? = null,
+    ): Replied {
+        val body = TransomJson.encodeToString(ReplyBody(choice, text, revision)).toRequestBody(JSON)
         val request = request(url("exchanges", id, "reply")).put(body)
         return try {
             Replied.Accepted(TransomJson.decodeFromString(send(request)))
         } catch (refused: Refused) {
-            Replied.Lost(refused.winner ?: throw refused)
+            // A reply to a revision refused with no reply that won is one that a later revision
+            // replaced, as an update that changes the choices does.
+            val winner = refused.winner
+            when {
+                winner != null -> Replied.Lost(winner)
+                revision != null && refused.status == 409 -> Replied.Changed
+                else -> throw refused
+            }
         }
+    }
+
+    /**
+     * Ends ongoing exchange [id], as its sender or one of its recipients, and returns it ended, or
+     * `null` when it had ended already, whoever ended it.
+     */
+    suspend fun end(id: String): Exchange? {
+        val answer = send(request(url("exchanges", id, "end")).post(ByteArray(0).toRequestBody()))
+        // The exchange has an id, and the answer for one that had ended already has none.
+        val ended = TransomJson.parseToJsonElement(answer).jsonObject
+        return if ("id" in ended) TransomJson.decodeFromJsonElement(Exchange.serializer(), ended)
+        else null
     }
 
     /** Takes back the message of exchange [id], which only its sender may do while it is open. */
@@ -94,10 +121,16 @@ class Client(
      * own origin, so the bearer token never goes anywhere else, and a server that knows its public
      * URL by another name than the one this phone uses is still asked by the phone's.
      */
-    suspend fun picture(url: String): ByteArray {
+    suspend fun picture(url: String): ByteArray = fetch(request(own(url))) { it.bytes() }
+
+    /** The path and query of [url] on this client's own server. */
+    private fun own(url: String): HttpUrl {
         val given = base.resolve(url) ?: base
-        val own = base.newBuilder().encodedPath(given.encodedPath).encodedQuery(given.encodedQuery)
-        return fetch(request(own.build())) { it.bytes() }
+        return base
+            .newBuilder()
+            .encodedPath(given.encodedPath)
+            .encodedQuery(given.encodedQuery)
+            .build()
     }
 
     /**
@@ -125,12 +158,11 @@ class Client(
     }
 
     /**
-     * The bytes of [name], an image attached to exchange [id]. The address is made from the id and
-     * name, as the web UI makes it, rather than taken from the message, so the bearer token only
-     * ever goes to this client's own server.
+     * The bytes of the image attached to a message at [url], the attachment's `url`, which names
+     * the revision of the message it belongs to. Only its path and query are taken, and asked of
+     * this client's own server, as [picture] does, so the bearer token only ever goes there.
      */
-    suspend fun attachment(id: String, name: String): ByteArray =
-        fetch(request(url("exchanges", id, "attachments", name))) { it.bytes() }
+    suspend fun attachment(url: String): ByteArray = fetch(request(own(url))) { it.bytes() }
 
     /**
      * [url], which the server may give as a path such as `/exchanges/…`, made absolute on this
@@ -193,6 +225,9 @@ sealed interface Replied {
 
     /** Someone else replied first, with [winner]: the first reply wins. */
     data class Lost(val winner: Reply) : Replied
+
+    /** The sender updated the ongoing exchange first, so the reply answered a revision gone. */
+    data object Changed : Replied
 }
 
 /**
@@ -238,7 +273,8 @@ private class Failure(val error: String, val reply: Reply? = null, val code: Str
 
 @Serializable private class Listed(val exchanges: List<Exchange>)
 
-@Serializable private class ReplyBody(val choice: String?, val text: String?)
+@Serializable
+private class ReplyBody(val choice: String?, val text: String?, val revision: Int? = null)
 
 @Serializable private class ReadState(val read: Boolean)
 

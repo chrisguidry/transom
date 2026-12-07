@@ -1,6 +1,6 @@
 ---
 name: troubleshoot
-description: "Find out why a transom server misbehaves from its health check, its log, and its Prometheus metrics: Redis that cannot be reached, sign-ins that fail, webhooks, pushes, and wake-ups that are not delivered, and queues that fall behind. Gives the log's lines, the metrics and their labels, and a PodMonitor that scrapes them. Use when transom answers 503, a person or an agent cannot sign in, a webhook or a notification does not arrive, or when setting up monitoring and alerts for transom."
+description: "Find out why a transom server misbehaves from its health check, its log, and its Prometheus metrics: Redis that cannot be reached, sign-ins that fail, webhooks, pushes, and wake-ups that are not delivered, queues that fall behind, and an ongoing exchange that does not end or ring. Gives the log's lines, the metrics and their labels, and a PodMonitor that scrapes them. Use when transom answers 503, a person or an agent cannot sign in, a webhook or a notification does not arrive, or when setting up monitoring and alerts for transom."
 ---
 
 # Troubleshoot transom
@@ -67,3 +67,6 @@ spec:
 | A client was signed out | `transom_session_refreshes_total` with `outcome="ended"`: the issuer refused the session's refresh token. |
 | A webhook, push, or wake-up does not arrive | `transom_delivery_attempts_total` by `queue` and `outcome`, and `transom_deliveries_dropped_total`. The log has one line for each delivery. |
 | Messages arrive late | `transom_queue_lag_seconds` by `queue`. It stays at 0 while the maintenance pass keeps up. |
+| An ongoing exchange stays open after its sender stopped | Its `expires`, the lease: each send under its key renews it, and it ends there with `ended_by` set to `deadline`. The `expiry` queue's lag. |
+| An update to an ongoing exchange does not ring | Nothing is wrong. An update rings only when its urgency is higher than any that has rung for the exchange, and every other update redraws quietly. |
+| A webhook about an ongoing exchange does not arrive | No webhook tells a party what it did itself, so a sender gets no `ended` for its own end. The [`report-a-situation`](../report-a-situation/SKILL.md) skill lists who gets which event. |

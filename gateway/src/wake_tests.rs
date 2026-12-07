@@ -84,6 +84,28 @@ async fn a_wake_up_is_a_data_message_with_nothing_in_it() {
     );
 }
 
+#[tokio::test]
+async fn a_wake_up_sends_the_priority_it_is_given() {
+    let stand_in = StandIn::start().await;
+    let app = gateway(&stand_in).await;
+    for priority in ["normal", "high"] {
+        let body = json!({ "token": "a-phone", "priority": priority }).to_string();
+        request(&app, "POST", "/", body).await;
+    }
+    let sent: Vec<_> = stand_in
+        .messages()
+        .into_iter()
+        .map(|(_, message)| message["message"]["android"]["priority"].clone())
+        .collect();
+    assert_eq!(sent, [json!("NORMAL"), json!("HIGH")]);
+}
+
+#[tokio::test]
+async fn a_priority_the_gateway_does_not_know_is_a_bad_request() {
+    let body = r#"{"token": "a-phone", "priority": "urgent"}"#;
+    assert_eq!(status_of(body).await, StatusCode::BAD_REQUEST);
+}
+
 /// The status and the `Retry-After` of the gateway's answer when FCM
 /// answers as the stand-in does for `token`.
 async fn answer(token: &str) -> (StatusCode, Option<String>) {

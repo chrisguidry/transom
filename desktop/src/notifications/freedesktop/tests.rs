@@ -97,6 +97,7 @@ fn notification(tag: &str) -> Notification {
         body: "It is using 94% of its memory.".to_owned(),
         urgency: Urgency::Normal,
         alert: true,
+        redraw: false,
         buttons: vec![(Action::Choice("Yes".to_owned()), "Yes".to_owned())],
         picture: None,
         icon: None,
@@ -212,6 +213,68 @@ async fn showing_a_tag_again_changes_the_notification_in_place() {
     assert_eq!((posted.id, posted.posts), (first.id, 2));
 }
 
+/// `notification`, drawn again only if it still shows.
+fn redrawn(tag: &str) -> Notification {
+    Notification {
+        alert: false,
+        redraw: true,
+        body: "It is using 97% of its memory.".to_owned(),
+        ..notification(tag)
+    }
+}
+
+#[tokio::test]
+async fn a_redraw_changes_a_notification_that_still_shows() {
+    let session = session().await;
+    let first = session.show(notification("a")).await;
+    session.notifier.show(redrawn("a")).await;
+    let posted = session.posted();
+    assert_eq!((posted.id, posted.posts), (first.id, 2));
+    assert_eq!(posted.sound, None);
+    assert!(posted.body.ends_with("97% of its memory."));
+}
+
+#[tokio::test]
+async fn a_redraw_never_brings_back_a_closed_notification() {
+    let mut session = session().await;
+    let dismissed = session.show(notification("a")).await;
+    session.desktop.dismiss(dismissed.id).await.unwrap();
+    session.event().await;
+    let expired = session.show(notification("b")).await;
+    session
+        .signal("NotificationClosed", &(expired.id, 1_u32))
+        .await;
+    let other = session.show(notification("c")).await;
+    session.desktop.dismiss(other.id).await.unwrap();
+    session.event().await;
+    session.notifier.show(redrawn("a")).await;
+    session.notifier.show(redrawn("b")).await;
+    session.notifier.show(redrawn("never shown")).await;
+    // The desktop was never told it closed `b`, so it still has it, as
+    // posted once.
+    let showing = session.desktop.notifications.showing();
+    let posts: Vec<(u32, u32)> = showing
+        .iter()
+        .map(|posted| (posted.id, posted.posts))
+        .collect();
+    assert_eq!(posts, [(expired.id, 1)]);
+}
+
+#[tokio::test]
+async fn a_redraw_after_a_close_not_yet_heard_does_not_bring_it_back() {
+    let mut session = session().await;
+    let dismissed = session.show(notification("a")).await;
+    session.desktop.dismiss(dismissed.id).await.unwrap();
+    session.event().await;
+    // As if the redraw began before the notifier heard of the close.
+    {
+        let mut showing = session.notifier.showing.lock().unwrap();
+        showing.ids.insert("a".to_owned(), dismissed.id);
+    }
+    session.notifier.show(redrawn("a")).await;
+    assert_eq!(session.desktop.notifications.showing(), []);
+}
+
 #[tokio::test]
 async fn a_notification_takes_over_the_one_it_replaces() {
     let session = session().await;
@@ -231,7 +294,6 @@ async fn a_withdrawn_notification_is_taken_down() {
     session.notifier.withdraw("a").await;
     session.notifier.withdraw("never shown").await;
     assert_eq!(session.desktop.notifications.showing(), []);
-    assert_eq!(session.kept(), HashMap::new());
 }
 
 #[tokio::test]

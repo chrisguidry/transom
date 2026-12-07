@@ -302,6 +302,16 @@ pub fn text(text: &str, classes: &[&str]) -> gtk::Label {
     label
 }
 
+/// A short word on one line, such as a row's `URGENT`, with `class`.
+pub fn tag(text: &str, class: &str) -> gtk::Label {
+    let label = gtk::Label::builder()
+        .label(text)
+        .valign(gtk::Align::Center)
+        .build();
+    label.add_css_class(class);
+    label
+}
+
 /// A button labelled `label`, with `classes`.
 pub fn button(label: &str, classes: &[&str]) -> gtk::Button {
     let button = gtk::Button::with_label(label);

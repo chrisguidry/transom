@@ -4,7 +4,8 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /**
- * The sender's leg of an exchange, which never changes once sent.
+ * The sender's leg of an exchange, which changes only when its sender updates an ongoing exchange,
+ * and then whole.
  *
  * A message with [choices] or a [prompt] is a question; an empty prompt still makes one, with a
  * text box and no label. [metadata] is the sender's own data: the server gives it only to the
@@ -29,7 +30,8 @@ data class Message(
     val attachments: List<Attachment> = emptyList(),
     /**
      * The sender's name for what the message is about, such as an alert's. A later message from the
-     * same sender to the same recipient with the same key replaces this one while it is open.
+     * same sender to the same recipient with the same key replaces this one while it is open, or
+     * updates it when it is ongoing.
      */
     val key: String? = null,
 )

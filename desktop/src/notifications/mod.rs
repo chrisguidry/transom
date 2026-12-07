@@ -1,18 +1,21 @@
 //! Which notifications the desktop should show, decided from the inbox.
 //! A notification is one view of an exchange: it is posted when an
 //! exchange this person received is open and unread, and withdrawn when
-//! the exchange ends, is read on any device, or leaves the inbox.
+//! the exchange closes, is read on any device, or leaves the inbox. An
+//! ongoing exchange's notification follows its revisions: one that the
+//! server says sounded posts it again, and any other only redraws a
+//! notification that still shows, as does its end.
 
 pub mod freedesktop;
+mod posted;
 
-use std::collections::{HashMap, HashSet};
 use std::future::Future;
 
-use jiff::Timestamp;
-
 use crate::exchange::describe;
-use crate::exchange::{Exchange, State, Urgency};
+use crate::exchange::{Exchange, Urgency};
 use crate::inbox::Entry;
+
+pub use posted::{Posted, Step};
 
 /// The most buttons a notification carries. GNOME Shell shows three and
 /// drops the rest.
@@ -78,6 +81,9 @@ pub struct Notification {
     /// Whether to sound and show a banner again, or to change what is
     /// already shown without either.
     pub alert: bool,
+    /// Whether only to change a notification that still shows. One the
+    /// person dismissed, or the desktop closed, stays closed.
+    pub redraw: bool,
     pub buttons: Vec<(Action, String)>,
     /// The sender's picture, as the server gives its URL.
     pub picture: Option<String>,
@@ -137,6 +143,14 @@ impl<N: Notifier> Notifier for Option<N> {
 pub fn buttons(exchange: &Exchange) -> Vec<(Action, String)> {
     let message = &exchange.message;
     let mut buttons = Vec::new();
+    // A revision someone already answered asks nothing until a later
+    // one asks again.
+    let answered = exchange.replyable == Some(false);
+    let (choices, prompt) = if answered {
+        (&[][..], None)
+    } else {
+        (&message.choices[..], message.prompt.as_deref())
+    };
     if message.urgency == Urgency::Urgent {
         buttons.push((Action::GotIt, "Got it".to_owned()));
     }
@@ -145,11 +159,10 @@ pub fn buttons(exchange: &Exchange) -> Vec<(Action, String)> {
         .iter()
         .map(|link| (Action::Link(link.href.clone()), link.label().to_owned()))
         .collect();
-    if !links.is_empty() && !message.choices.is_empty() && message.prompt.is_none() {
+    if !links.is_empty() && !choices.is_empty() && prompt.is_none() {
         buttons.push(links.remove(0));
     }
-    let choices: Vec<(Action, String)> = message
-        .choices
+    let choices: Vec<(Action, String)> = choices
         .iter()
         .map(|choice| {
             (
@@ -159,7 +172,7 @@ pub fn buttons(exchange: &Exchange) -> Vec<(Action, String)> {
         })
         .collect();
     let room = BUTTONS.saturating_sub(buttons.len());
-    if message.prompt.is_some() {
+    if prompt.is_some() {
         buttons.push((Action::Reply, "Reply…".to_owned()));
         if choices.len() < room {
             buttons.extend(choices);
@@ -182,10 +195,32 @@ fn notification(exchange: &Exchange, alert: bool, replaces: Option<String>) -> N
         body: describe::excerpt(exchange),
         urgency: exchange.message.urgency,
         alert,
+        redraw: false,
         buttons: buttons(exchange),
         picture: exchange.from_picture.clone(),
         icon: None,
         replaces,
+    }
+}
+
+/// `exchange`'s notification drawn again in place, quietly, for a
+/// revision that made no sound.
+fn redrawn(exchange: &Exchange) -> Notification {
+    Notification {
+        redraw: true,
+        ..notification(exchange, false, None)
+    }
+}
+
+/// The notification of an ongoing exchange that ended, drawn in place of
+/// the one that still shows: how it ended, and no buttons, since there
+/// is nothing left to do.
+fn ended(exchange: &Exchange) -> Notification {
+    Notification {
+        body: describe::ending(exchange).unwrap_or_default(),
+        urgency: Urgency::Normal,
+        buttons: Vec::new(),
+        ..redrawn(exchange)
     }
 }
 
@@ -199,6 +234,7 @@ pub fn lost(entry: &Entry, said: String) -> Notification {
         body: said,
         urgency: Urgency::Normal,
         alert: true,
+        redraw: false,
         buttons: Vec::new(),
         picture: entry.exchange.from_picture.clone(),
         icon: None,
@@ -224,150 +260,12 @@ pub fn signed_out(dropped: usize) -> Notification {
         body,
         urgency: Urgency::Normal,
         alert: true,
+        redraw: false,
         buttons: Vec::new(),
         picture: None,
         icon: None,
         replaces: None,
     }
-}
-
-/// What to do to make the desktop's notifications what the inbox says.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Step {
-    Show(Notification),
-    Withdraw(String),
-}
-
-/// What was posted, so each exchange alerts once, and a notification is
-/// taken down when its exchange no longer calls for one.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Posted {
-    /// Each exchange with a notification showing, and how many of an
-    /// urgent message's repeats it has alerted for.
-    showing: HashMap<String, u32>,
-    /// Each exchange whose notification this person dismissed or acted
-    /// on here, which is not posted again while the read mark is on its
-    /// way to the server.
-    handled: HashSet<String>,
-}
-
-impl Posted {
-    /// Records that the person dismissed or acted on `exchange`'s
-    /// notification, so the desktop has already taken it down.
-    pub fn handled(&mut self, exchange: &str) {
-        self.showing.remove(exchange);
-        self.handled.insert(exchange.to_owned());
-    }
-
-    /// Forgets everything, as signing out does, and returns the tags
-    /// still showing.
-    pub fn clear(&mut self) -> Vec<String> {
-        self.handled.clear();
-        self.showing.drain().map(|(tag, _)| tag).collect()
-    }
-
-    /// The steps that bring the notifications in line with `entries`, as
-    /// `me` reads them at `now`. `since` is when notifying began for this
-    /// session: a one-way notification that arrived before it is not
-    /// posted, and `first` says the list is the first since the app
-    /// started, when nothing sounds.
-    pub fn plan(
-        &mut self,
-        entries: &[Entry],
-        me: &str,
-        now: Timestamp,
-        since: Timestamp,
-        first: bool,
-    ) -> Vec<Step> {
-        let mut steps = Vec::new();
-        let wanted: HashMap<&str, &Entry> = entries
-            .iter()
-            .filter(|entry| shown(entry, me, now, since))
-            .map(|entry| (entry.exchange.id.as_str(), entry))
-            .collect();
-        self.handled
-            .retain(|exchange| wanted.contains_key(exchange.as_str()));
-        // The feed says a message was replaced before it sends the
-        // message that replaced it. Until that one is in the list, the
-        // replaced message keeps its notification, for the new message
-        // to take over.
-        let replacing: HashSet<&str> = entries
-            .iter()
-            .filter_map(|entry| entry.exchange.replaces.as_deref())
-            .collect();
-        let awaits_its_replacement = |entry: &Entry| {
-            let exchange = &entry.exchange;
-            self.showing.contains_key(&exchange.id)
-                && exchange.state == State::Replaced
-                && !replacing.contains(exchange.id.as_str())
-        };
-        let awaiting: HashSet<&str> = entries
-            .iter()
-            .filter(|entry| awaits_its_replacement(entry))
-            .map(|entry| entry.exchange.id.as_str())
-            .collect();
-        let mut gone: Vec<String> = self
-            .showing
-            .keys()
-            .filter(|exchange| !wanted.contains_key(exchange.as_str()))
-            .filter(|exchange| !awaiting.contains(exchange.as_str()))
-            .cloned()
-            .collect();
-        // A message that replaces one still showing takes over its
-        // notification, so the earlier one is not withdrawn first.
-        let mut taken_over = HashSet::new();
-        let mut entries: Vec<&&Entry> = wanted.values().collect();
-        entries.sort_by_key(|entry| entry.exchange.created);
-        for entry in entries {
-            let exchange = &entry.exchange;
-            if self.handled.contains(&exchange.id) {
-                continue;
-            }
-            let quiet = exchange.message.urgency <= Urgency::Low;
-            match self.showing.get(&exchange.id) {
-                Some(repeats) if *repeats >= exchange.repeats => {}
-                Some(_) => {
-                    self.showing.insert(exchange.id.clone(), exchange.repeats);
-                    steps.push(Step::Show(notification(exchange, true, None)));
-                }
-                None => {
-                    let replaces = exchange
-                        .replaces
-                        .clone()
-                        .filter(|earlier| self.showing.contains_key(earlier));
-                    if let Some(earlier) = &replaces {
-                        taken_over.insert(earlier.clone());
-                        self.showing.remove(earlier);
-                    }
-                    self.showing.insert(exchange.id.clone(), exchange.repeats);
-                    let alert = !first && !quiet;
-                    steps.push(Step::Show(notification(exchange, alert, replaces)));
-                }
-            }
-        }
-        gone.retain(|exchange| !taken_over.contains(exchange));
-        gone.sort();
-        for exchange in gone {
-            self.showing.remove(&exchange);
-            steps.push(Step::Withdraw(exchange));
-        }
-        steps
-    }
-}
-
-/// Whether `entry` calls for a notification: an exchange this person
-/// received and did not send, open, unread, and before its deadline,
-/// that is not `very-low`. That is every such question, and each one-way
-/// notification that arrived since notifying began.
-fn shown(entry: &Entry, me: &str, now: Timestamp, since: Timestamp) -> bool {
-    let exchange = &entry.exchange;
-    exchange.from != me
-        && exchange.state == State::Open
-        && entry.read == Some(false)
-        && entry.sending.is_none()
-        && exchange.message.urgency != Urgency::VeryLow
-        && exchange.expires.is_none_or(|expires| expires > now)
-        && (exchange.question || exchange.created >= since)
 }
 
 #[cfg(test)]

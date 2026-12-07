@@ -3,6 +3,7 @@
 //! lists them.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -10,7 +11,7 @@ use gtk::{gio, glib};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use super::{Drawn, Entry, Listing};
+use super::{Drawn, Entry, Listing, Row};
 use crate::account::Command;
 use crate::exchange::describe;
 use crate::pictures::widgets::avatar;
@@ -66,6 +67,7 @@ fn build_page(shell: &Rc<Shell>) -> (adw::NavigationPage, impl Fn(&Rc<Shell>) + 
 
     let page = window::page("Inbox", &header, &content);
     let drawn: RefCell<Option<Drawn>> = RefCell::new(None);
+    let expanded = Expanded::default();
     let refresh = move |shell: &Rc<Shell>| {
         let snapshot = shell.snapshot();
         let Some(me) = snapshot.me() else {
@@ -84,7 +86,7 @@ fn build_page(shell: &Rc<Shell>) -> (adw::NavigationPage, impl Fn(&Rc<Shell>) + 
         if drawn.borrow().as_ref() == Some(&next) {
             return;
         }
-        draw(shell, &content, &next, now);
+        draw(shell, &content, &next, &expanded, now);
         *drawn.borrow_mut() = Some(next);
     };
     (page, refresh)
@@ -109,7 +111,35 @@ fn action(shell: &Rc<Shell>, name: &str, run: impl Fn(&Rc<Shell>) + 'static) {
     shell.window.add_action(&action);
 }
 
-fn draw(shell: &Rc<Shell>, content: &gtk::Box, drawn: &Drawn, now: Timestamp) {
+/// The expanders a person opened, by name, which a page drawn again
+/// opens again: each draw makes new widgets, and a list that closed on
+/// every update could not be read.
+#[derive(Clone, Default)]
+struct Expanded(Rc<RefCell<HashSet<String>>>);
+
+impl Expanded {
+    /// An expander labeled `label` around `child`, open when the one
+    /// named `name` was.
+    fn expander(&self, name: String, label: &str, child: &impl IsA<gtk::Widget>) -> gtk::Expander {
+        let expander = gtk::Expander::builder()
+            .label(label)
+            .child(child)
+            .expanded(self.0.borrow().contains(&name))
+            .build();
+        let opened = self.0.clone();
+        expander.connect_expanded_notify(move |expander| {
+            let mut opened = opened.borrow_mut();
+            if expander.is_expanded() {
+                opened.insert(name.clone());
+            } else {
+                opened.remove(&name);
+            }
+        });
+        expander
+    }
+}
+
+fn draw(shell: &Rc<Shell>, content: &gtk::Box, drawn: &Drawn, expanded: &Expanded, now: Timestamp) {
     window::empty(content);
     let Drawn { me, inbox, .. } = drawn;
     if !drawn.connected {
@@ -132,34 +162,42 @@ fn draw(shell: &Rc<Shell>, content: &gtk::Box, drawn: &Drawn, now: Timestamp) {
             &format!("Nothing here yet. Messages sent to {me} show up here."),
             &["muted"],
         ));
-    } else if inbox.waiting.is_empty() && inbox.unread.is_empty() {
-        content.append(&window::text("You're all caught up.", &["muted"]));
+    } else if let Some(caught_up) = inbox.caught_up() {
+        content.append(&window::text(&caught_up, &["muted"]));
     }
     if !inbox.waiting.is_empty() {
         content.append(&heading(&format!(
             "WAITING ON YOU · {}",
             inbox.waiting.len()
         )));
-        let rows: Vec<Listing> = inbox
-            .waiting
-            .iter()
-            .map(|entry| Listing {
-                entries: vec![entry.clone()],
-            })
-            .collect();
+        let rows: Vec<Listing> = inbox.waiting.iter().cloned().map(Listing::of).collect();
         content.append(&list(shell, me, &rows, true, now));
     }
+    if inbox.ongoing.count > 0 {
+        let ongoing = &inbox.ongoing;
+        content.append(&marking_heading(
+            shell,
+            &format!("ONGOING · {}", ongoing.count),
+            &ongoing.markable,
+        ));
+        content.append(&situations(shell, me, &ongoing.rows, expanded, now));
+        if !ongoing.more.is_empty() {
+            let more = expanded.expander(
+                "more".to_owned(),
+                &format!("Show {} more ongoing", ongoing.more.len()),
+                &situations(shell, me, &ongoing.more, expanded, now),
+            );
+            more.set_margin_top(6);
+            more.add_css_class("muted");
+            content.append(&more);
+        }
+    }
     if !inbox.unread.is_empty() {
-        let head = gtk::Box::builder().spacing(12).build();
-        let title = heading(&format!("UNREAD · {}", inbox.unread.len()));
-        title.set_hexpand(true);
-        head.append(&title);
-        let mark_all = window::button("Mark all read", &["plain"]);
-        mark_all.set_valign(gtk::Align::End);
-        let (marking, ids) = (shell.clone(), inbox.markable.clone());
-        mark_all.connect_clicked(move |_| mark_read(&marking, &ids));
-        head.append(&mark_all);
-        content.append(&head);
+        content.append(&marking_heading(
+            shell,
+            &format!("UNREAD · {}", inbox.unread.len()),
+            &inbox.markable,
+        ));
         content.append(&list(shell, me, &inbox.unread, true, now));
     }
     if !inbox.earlier.is_empty() {
@@ -167,14 +205,95 @@ fn draw(shell: &Rc<Shell>, content: &gtk::Box, drawn: &Drawn, now: Timestamp) {
         content.append(&list(shell, me, &inbox.earlier, false, now));
     }
     if !inbox.older.is_empty() {
-        let older = gtk::Expander::builder()
-            .label(format!("Show {} older", inbox.older.len()))
-            .child(&list(shell, me, &inbox.older, false, now))
-            .margin_top(12)
-            .build();
+        let older = expanded.expander(
+            "older".to_owned(),
+            &format!("Show {} older", inbox.older.len()),
+            &list(shell, me, &inbox.older, false, now),
+        );
+        older.set_margin_top(12);
         older.add_css_class("muted");
         content.append(&older);
     }
+}
+
+/// A section's heading, with the section's own Mark all read when it has
+/// anything unread.
+fn marking_heading(shell: &Rc<Shell>, text: &str, markable: &[String]) -> gtk::Box {
+    let head = gtk::Box::builder().spacing(12).build();
+    let title = heading(text);
+    title.set_hexpand(true);
+    head.append(&title);
+    if !markable.is_empty() {
+        let mark_all = window::button("Mark all read", &["plain"]);
+        mark_all.set_valign(gtk::Align::End);
+        let (marking, ids) = (shell.clone(), markable.to_vec());
+        mark_all.connect_clicked(move |_| mark_read(&marking, &ids));
+        head.append(&mark_all);
+    }
+    head
+}
+
+/// The Ongoing section's rows: each situation, full or on one line, and
+/// each merged title as `Title × N`, which opens to list its members.
+fn situations(
+    shell: &Rc<Shell>,
+    me: &str,
+    rows: &[Row],
+    expanded: &Expanded,
+    now: Timestamp,
+) -> gtk::Box {
+    let column = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .build();
+    let mut run: Vec<(Listing, bool)> = Vec::new();
+    let flush = |run: &mut Vec<(Listing, bool)>, column: &gtk::Box| {
+        if !run.is_empty() {
+            column.append(&ongoing_list(shell, me, run, now));
+            run.clear();
+        }
+    };
+    for row in rows {
+        match row {
+            Row::One { listing, short } => run.push((listing.clone(), !short)),
+            Row::Merged { title, entries } => {
+                flush(&mut run, &column);
+                let members: Vec<(Listing, bool)> = entries
+                    .iter()
+                    .cloned()
+                    .map(|entry| (Listing::of(entry), false))
+                    .collect();
+                let merged = expanded.expander(
+                    format!("merged {title}"),
+                    &format!("{title} × {}", entries.len()),
+                    &ongoing_list(shell, me, &members, now),
+                );
+                merged.set_margin_top(6);
+                merged.set_margin_bottom(6);
+                merged.add_css_class("merged");
+                column.append(&merged);
+            }
+        }
+    }
+    flush(&mut run, &column);
+    column
+}
+
+/// A list of situations, each full or on one line.
+fn ongoing_list(
+    shell: &Rc<Shell>,
+    me: &str,
+    rows: &[(Listing, bool)],
+    now: Timestamp,
+) -> gtk::ListBox {
+    let list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .build();
+    list.add_css_class("exchanges");
+    for (listing, full) in rows {
+        list.append(&row(shell, me, listing, *full, now));
+    }
+    open_on_activate(shell, &list, rows.iter().map(|(listing, _)| listing));
+    list
 }
 
 fn heading(text: &str) -> gtk::Label {
@@ -209,10 +328,19 @@ fn list(shell: &Rc<Shell>, me: &str, rows: &[Listing], full: bool, now: Timestam
     for listing in rows {
         list.append(&row(shell, me, listing, full, now));
     }
+    open_on_activate(shell, &list, rows.iter());
+    list
+}
+
+/// Opens the exchange of the row a person activates in `list`.
+fn open_on_activate<'a>(
+    shell: &Rc<Shell>,
+    list: &gtk::ListBox,
+    rows: impl Iterator<Item = &'a Listing>,
+) {
     let (opening, ids): (Rc<Shell>, Vec<String>) = (
         shell.clone(),
-        rows.iter()
-            .map(|listing| listing.entry().exchange.id.clone())
+        rows.map(|listing| listing.entry().exchange.id.clone())
             .collect(),
     );
     list.connect_row_activated(move |_, row| {
@@ -223,7 +351,6 @@ fn list(shell: &Rc<Shell>, me: &str, rows: &[Listing], full: bool, now: Timestam
             opening.open_exchange(id, false);
         }
     });
-    list
 }
 
 /// A row: the picture, then the title with its time, the first line of
@@ -259,7 +386,7 @@ fn row(
         if full { 40 } else { 32 },
         Some(exchange.disposition()),
     ));
-    card.append(&words(entry, me, full, now));
+    card.append(&words(listing, me, full, now));
 
     if unread {
         let mark = window::button("Mark read", &["quiet", "mark-read"]);
@@ -274,7 +401,7 @@ fn row(
         .build();
     whole.append(&card);
     let choices = entry.row_choices(me);
-    if !choices.is_empty() {
+    if full && !choices.is_empty() {
         let answers = gtk::Box::builder().spacing(8).build();
         answers.add_css_class("row-choices");
         for choice in choices {
@@ -296,8 +423,10 @@ fn row(
 }
 
 /// A row's words: the title with its time, the first line of the body
-/// when the row is `full`, and who it is from.
-fn words(entry: &Entry, me: &str, full: bool, now: Timestamp) -> gtk::Box {
+/// when the row is `full`, and who it is from and where it stands. An
+/// ongoing situation that rose to urgent has a tag that says so.
+fn words(listing: &Listing, me: &str, full: bool, now: Timestamp) -> gtk::Box {
+    let entry = listing.entry();
     let exchange = &entry.exchange;
     let text = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -310,6 +439,9 @@ fn words(entry: &Entry, me: &str, full: bool, now: Timestamp) -> gtk::Box {
         dot.set_tooltip_text(Some("Unread"));
         line.append(&dot);
     }
+    if exchange.rose_to_urgent().is_some() {
+        line.append(&window::tag("URGENT", "urgent-tag"));
+    }
     let summary = gtk::Label::builder()
         .label(describe::title(exchange))
         .xalign(0.0)
@@ -319,9 +451,10 @@ fn words(entry: &Entry, me: &str, full: bool, now: Timestamp) -> gtk::Box {
     summary.add_css_class("summary");
     line.append(&summary);
     let zone = TimeZone::system();
-    let when = gtk::Label::new(Some(&describe::ago(exchange.created, now, &zone)));
+    let updated = exchange.updated();
+    let when = gtk::Label::new(Some(&describe::ago(updated, now, &zone)));
     when.add_css_class("when");
-    when.set_tooltip_text(Some(&describe::in_full(exchange.created, &zone)));
+    when.set_tooltip_text(Some(&describe::in_full(updated, &zone)));
     line.append(&when);
     text.append(&line);
     let excerpt = describe::excerpt(exchange);
@@ -335,7 +468,7 @@ fn words(entry: &Entry, me: &str, full: bool, now: Timestamp) -> gtk::Box {
         text.append(&excerpt);
     }
     let meta = gtk::Label::builder()
-        .label(describe::meta(entry, me))
+        .label(describe::row_meta(entry, me, now, &zone, listing.episodes))
         .xalign(0.0)
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .build();
@@ -345,6 +478,9 @@ fn words(entry: &Entry, me: &str, full: bool, now: Timestamp) -> gtk::Box {
     }
     if entry.lost.is_some() {
         meta.add_css_class("lost");
+    }
+    if describe::unreported(exchange) {
+        meta.add_css_class("unreported");
     }
     text.append(&meta);
     text

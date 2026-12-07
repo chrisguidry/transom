@@ -69,6 +69,11 @@ impl<N: Notifier, T: Tray> Account<N, T> {
                             kept.read = Some(read);
                         }
                     }
+                    Settled::Ended(exchange) => {
+                        if let Some(exchange) = exchange {
+                            self.keep(*exchange);
+                        }
+                    }
                     Settled::Refused(reason) => self.show(Show::Notice(reason)),
                 }
             }
@@ -88,7 +93,10 @@ impl<N: Notifier, T: Tray> Account<N, T> {
         // The exchange may have left the list since the answer was made.
         let kept = self.exchanges.get_mut(&exchange);
         let Some(kept) = kept else { return };
-        kept.state = State::Replied;
+        // A reply leaves an ongoing exchange open.
+        if !kept.ongoing {
+            kept.state = State::Replied;
+        }
         kept.reply = Some(winner.clone());
         let said = describe::lost(kept, &sending, &winner);
         let entry = Entry {
@@ -96,6 +104,7 @@ impl<N: Notifier, T: Tray> Account<N, T> {
             read: kept.read,
             sending: None,
             lost: Some(sending.clone()),
+            ending: false,
         };
         self.lost.insert(exchange, sending);
         if origin != Origin::Window && self.preferences.notifications {

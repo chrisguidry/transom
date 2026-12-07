@@ -141,7 +141,8 @@ async fn repeats_stop_once_the_message_is_read_answered_or_withdrawn() {
     ];
     for (method, leg, by_chris) in stops {
         let (pair, service, browser) = subscribed().await;
-        let (id, sent) = urgent(&pair).await;
+        let body = json!({ "summary": "Disk full?", "urgency": "urgent", "prompt": "" });
+        let (id, sent) = (send(&pair, body).await, now());
         let token = if by_chris { &pair.chris } else { &pair.bot };
         let path = format!("/exchanges/{id}/{leg}");
         request(&pair.app, method, &path, token, &[], "on it").await;

@@ -102,6 +102,8 @@ async fn reads_each_queue_from_redis() {
         ("wake", "wakes"),
         ("repeat", "repeats"),
         ("expiry", "expiries"),
+        ("announcement", "announcements"),
+        ("lapse", "lapses"),
     ] {
         let () = connection
             .zadd(app.app.store.key(key), "late", due)

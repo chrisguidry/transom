@@ -1,13 +1,13 @@
 //! The tray icon and its menu, decided from the inbox: the questions
-//! that wait on this person, each answerable from its submenu, and the
-//! app's own few commands.
+//! that wait on this person and the situations going on now, each
+//! answerable from its submenu, and the app's own few commands.
 
 pub mod status_notifier;
 
 use std::future::Future;
 
-use crate::exchange::describe;
-use crate::inbox::{Entry, Inbox};
+use crate::exchange::{Urgency, describe};
+use crate::inbox::{Entry, Inbox, Listing};
 
 /// The longest a question's line in the menu runs before it is cut.
 const LINE: usize = 60;
@@ -15,7 +15,10 @@ const LINE: usize = 60;
 /// The most questions the menu lists before it says how many more wait.
 const QUESTIONS: usize = 8;
 
-/// One question in the menu.
+/// The most situations going on that the menu lists.
+const SITUATIONS: usize = 5;
+
+/// One question or situation in the menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Question {
     pub exchange: String,
@@ -28,6 +31,18 @@ pub struct Question {
     pub takes_text: bool,
 }
 
+/// What the situations going on now ask of the icon.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Situations {
+    /// Nothing: none goes on, or each one is read and none is urgent.
+    #[default]
+    Read,
+    /// Attention, for one that is unread.
+    Unread,
+    /// Attention and a red dot, for one that is urgent.
+    Urgent,
+}
+
 /// What the tray shows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Menu {
@@ -36,6 +51,10 @@ pub struct Menu {
     pub waiting: Vec<Question>,
     /// How many more questions wait than the menu lists.
     pub more: usize,
+    /// The situations going on now that do not wait on this person, in
+    /// the inbox's order, with the choices this person may take now.
+    pub ongoing: Vec<Question>,
+    pub situations: Situations,
     /// Answers made here that the server does not have yet, in words.
     pub unsent: Vec<String>,
     pub unread: usize,
@@ -53,6 +72,23 @@ impl Menu {
         connected: bool,
     ) -> Self {
         let waiting: Vec<Question> = inbox.waiting.iter().take(QUESTIONS).map(question).collect();
+        let situations = inbox.ongoing.listings.iter().map(Listing::entry);
+        let ongoing = situations
+            .clone()
+            .take(SITUATIONS)
+            .map(|entry| Question {
+                choices: if entry.can_reply(me) {
+                    question(entry).choices
+                } else {
+                    Vec::new()
+                },
+                takes_text: false,
+                ..question(entry)
+            })
+            .collect();
+        let urgent = situations.clone().chain(&inbox.waiting).any(|entry| {
+            entry.exchange.going_on() && entry.exchange.message.urgency == Urgency::Urgent
+        });
         let unsent = entries
             .iter()
             .filter_map(|entry| {
@@ -68,6 +104,14 @@ impl Menu {
             me: Some(me.to_owned()),
             more: inbox.waiting.len() - waiting.len(),
             waiting,
+            ongoing,
+            situations: if urgent {
+                Situations::Urgent
+            } else if inbox.ongoing.markable.is_empty() {
+                Situations::Read
+            } else {
+                Situations::Unread
+            },
             unsent,
             unread: inbox.unread.len(),
             notifications,
@@ -76,9 +120,10 @@ impl Menu {
     }
 
     /// Whether the icon asks for attention, which draws its dot:
-    /// something waits on this person, or they have something unread.
+    /// something waits on this person, or they have something unread,
+    /// or something urgent goes on.
     pub fn attention(&self) -> bool {
-        !self.waiting.is_empty() || self.unread > 0
+        !self.waiting.is_empty() || self.unread > 0 || self.situations != Situations::Read
     }
 
     /// How many questions wait on this person, listed or not.
@@ -200,6 +245,7 @@ mod tests {
             exchange,
             sending: None,
             lost: None,
+            ending: false,
         }
     }
 
@@ -272,6 +318,53 @@ mod tests {
         assert!(menu(&[entry(exchange("a"))]).attention());
         assert!(!menu(&[entry(read)]).attention());
         assert!(!Menu::default().attention());
+    }
+
+    /// A situation going on, from `@alice`, that offers Silence.
+    fn situation(id: &str, urgency: crate::exchange::Urgency) -> Entry {
+        let mut hot = asked(id, &["Silence"]);
+        hot.ongoing = true;
+        hot.waiting = Some(false);
+        hot.message.urgency = urgency;
+        entry(hot)
+    }
+
+    #[test]
+    fn situations_follow_the_questions_and_count_for_attention_not_for_the_count() {
+        use crate::exchange::Urgency;
+        let mut answered = situation("b", Urgency::Normal);
+        answered.exchange.replyable = Some(false);
+        answered.read = Some(true);
+        let mut prompted = asked("q", &["Yes"]);
+        prompted.message.prompt = Some("Why?".to_owned());
+        let menu = menu(&[situation("a", Urgency::Normal), answered, entry(prompted)]);
+        assert_eq!(menu.waiting.len(), 1);
+        let choices: Vec<usize> = menu
+            .ongoing
+            .iter()
+            .map(|listed| listed.choices.len())
+            .collect();
+        assert_eq!(choices, [1, 0]);
+        assert!(menu.ongoing.iter().all(|listed| !listed.takes_text));
+        assert_eq!(menu.situations, Situations::Unread);
+        assert_eq!(menu.count(), "1");
+    }
+
+    #[test]
+    fn an_urgent_situation_asks_for_attention_even_when_read_and_five_are_listed() {
+        use crate::exchange::Urgency;
+        let mut entries: Vec<Entry> = (0..7)
+            .map(|number| situation(&format!("s{number}"), Urgency::Normal))
+            .collect();
+        entries[0].exchange.message.urgency = Urgency::Urgent;
+        for listed in &mut entries {
+            listed.read = Some(true);
+        }
+        let menu = menu(&entries);
+        assert_eq!(menu.ongoing.len(), 5);
+        assert_eq!(menu.situations, Situations::Urgent);
+        assert!(menu.attention());
+        assert_eq!(menu.count(), "");
     }
 
     #[test]

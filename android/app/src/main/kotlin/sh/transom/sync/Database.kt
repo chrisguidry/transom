@@ -18,8 +18,9 @@ import sh.transom.notifications.Notifying
  * to it, this phone's device id, and the notifications it has posted.
  *
  * Version 2 adds the notifications' tables, version 3 the tag and the repeats of each notification,
- * and version 4 the replies that were not used, each made by Room's automatic migration from the
- * schemas in `schemas/`.
+ * version 4 the replies that were not used, and version 5 the revision each notification sounded
+ * for and last showed, the revision a queued reply answers, and the queued ends, each made by
+ * Room's automatic migration from the schemas in `schemas/`.
  */
 @Database(
     entities =
@@ -27,17 +28,19 @@ import sh.transom.notifications.Notifying
             Copied::class,
             QueuedReply::class,
             QueuedRead::class,
+            QueuedEnd::class,
             LostReply::class,
             ThisDevice::class,
             Notified::class,
             Notifying::class,
         ],
-    version = 4,
+    version = 5,
     autoMigrations =
         [
             AutoMigration(from = 1, to = 2),
             AutoMigration(from = 2, to = 3),
             AutoMigration(from = 3, to = 4),
+            AutoMigration(from = 4, to = 5),
         ],
 )
 @TypeConverters(ExchangeText::class)

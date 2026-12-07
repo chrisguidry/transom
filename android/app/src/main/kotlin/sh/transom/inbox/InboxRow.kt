@@ -1,5 +1,6 @@
 package sh.transom.inbox
 
+import android.text.format.DateFormat
 import android.text.format.DateUtils
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -24,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -42,24 +44,29 @@ import sh.transom.R
 import sh.transom.exchange.ago
 import sh.transom.exchange.disposition
 import sh.transom.exchange.excerpt
-import sh.transom.exchange.meta
+import sh.transom.exchange.isGoingOn
+import sh.transom.exchange.roseToUrgent
 import sh.transom.exchange.title
+import sh.transom.exchange.unreported
 import sh.transom.pictures.Badged
 import sh.transom.pictures.PartyPicture
 import sh.transom.pictures.Pictures
+import sh.transom.sync.Inbox
 import sh.transom.sync.InboxEntry
 import sh.transom.sync.Listing
 import sh.transom.theme.ActionButton
 import sh.transom.theme.ButtonKind
 
 /**
- * One row of [name]'s inbox, as the web's `card.html`. A row that is unread, or that waits on the
- * person, is full size: the picture of whoever sent it, or for one they sent, whoever it went to,
- * with the badge of the message's disposition; the title, bold, with the time beside it; the body's
- * first line; who it is from and where it stands; and the choices that answer it in a tap. Swiping
- * an unread row toward the start marks it read. Any other row is two quiet lines and a smaller,
- * faded picture, so what is unread stands out above it. Where it stands is in italics while it says
- * that an answer made on this phone is not sent yet, or was not used.
+ * One row of [name]'s [inbox], as the web's `card.html`. A row that is unread, that waits on the
+ * person, or that is [ongoing], in the Ongoing section, is full size: the picture of whoever sent
+ * it, or for one they sent, whoever it went to, with the badge of the message's disposition; the
+ * title, bold, with the time of its latest revision beside it; the body's first line; who it is
+ * from and where it stands; and the choices that answer it in a tap. Swiping an unread row toward
+ * the start marks it read. Any other row is two quiet lines and a smaller, faded picture, so what
+ * is unread stands out above it. Where it stands is in italics while it says that an answer or an
+ * end made on this phone is not sent yet, or that an answer was not used, and in the fire color
+ * when a problem's lease ran out with no end reported.
  */
 @Composable
 internal fun InboxRow(
@@ -67,20 +74,19 @@ internal fun InboxRow(
     name: String,
     waiting: Boolean,
     pictures: Pictures,
-    now: Instant,
+    inbox: Inbox,
     actions: InboxActions,
+    ongoing: Boolean = false,
 ) {
     val entry = listing.entry
     val exchange = entry.exchange
-    val (picture, party) =
-        if (exchange.from == "@$name") exchange.toPicture to (exchange.toName ?: exchange.to)
-        else exchange.fromPicture to (exchange.fromName ?: exchange.from)
+    val (picture, party) = picture(entry, name)
     val unread = entry.read == false
-    val times = listing.entries.size.takeIf { it > 1 }
-    val meta = entry.meta(name) + times?.let { " · $it times" }.orEmpty()
+    val meta = listing.meta(name, inbox, DateFormat.is24HourFormat(LocalContext.current))
+    val now = inbox.now
     val open = Modifier.fillMaxWidth().clickable { actions.onOpen(exchange.id) }
     Column {
-        if (unread || waiting) {
+        if (unread || waiting || ongoing) {
             val full: @Composable (Modifier) -> Unit = { modifier ->
                 Full(listing, name, waiting, meta, now, modifier, actions) {
                     Badged(exchange.disposition, 18.dp) {
@@ -121,12 +127,13 @@ private fun Full(
         stringResource(
             when {
                 unread -> R.string.inbox_unread
-                else -> R.string.inbox_needs_answer
+                waiting -> R.string.inbox_needs_answer
+                else -> R.string.inbox_read
             },
         )
     val markRead = stringResource(R.string.mark_read)
     val excerpt = exchange.message.excerpt
-    val spoken = spoken(exchange.created, now)
+    val spoken = spoken(exchange.updated, now)
     Column(modifier.background(MaterialTheme.colorScheme.surface)) {
         Row(
             Modifier.semantics {
@@ -151,7 +158,13 @@ private fun Full(
         ) {
             picture()
             Column(Modifier.weight(1f)) {
-                TitleLine(exchange.message.title, exchange.created.ago(now), bold = true, unread)
+                TitleLine(
+                    exchange.message.title,
+                    exchange.updated.ago(now),
+                    bold = true,
+                    unread,
+                    urgent = exchange.roseToUrgent && exchange.isGoingOn,
+                )
                 if (excerpt.isNotEmpty()) {
                     Text(
                         excerpt,
@@ -161,14 +174,7 @@ private fun Full(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Text(
-                    meta,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 13.sp,
-                    fontStyle = entry.metaStyle,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Meta(entry, meta)
             }
         }
         val choices = entry.rowChoices(name)
@@ -211,35 +217,58 @@ private fun Quiet(
     ) {
         picture()
         Column(Modifier.weight(1f)) {
-            TitleLine(entry.exchange.message.title, entry.exchange.created.ago(now), bold = false)
-            Text(
-                meta,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 13.sp,
-                fontStyle = entry.metaStyle,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            TitleLine(entry.exchange.message.title, entry.exchange.updated.ago(now), bold = false)
+            Meta(entry, meta)
         }
     }
 }
 
 /**
- * Italics for the line that says where [this] entry stands, while it says that an answer made on
- * this phone is not sent yet or was not used.
+ * The line that says who [entry] is from and where it stands, [meta]: in italics while it says that
+ * an answer or an end made on this phone is not sent yet, or that an answer was not used, and in
+ * the fire color for a problem whose lease ran out.
  */
-private val InboxEntry.metaStyle: FontStyle?
-    get() = if (sending != null || lost != null) FontStyle.Italic else null
-
-/** The title, after the accent's dot while [unread], with the time right-aligned beside it. */
 @Composable
-private fun TitleLine(title: String, time: String, bold: Boolean, unread: Boolean = false) {
+private fun Meta(entry: InboxEntry, meta: String) {
+    val pending = entry.sending != null || entry.lost != null || entry.ending
+    Text(
+        meta,
+        color =
+            if (entry.exchange.unreported) fire() else MaterialTheme.colorScheme.onSurfaceVariant,
+        fontSize = 13.sp,
+        fontStyle = if (pending) FontStyle.Italic else null,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+/**
+ * The title, after the accent's dot while [unread] and the fire color's URGENT tag while [urgent],
+ * with the time right-aligned beside it.
+ */
+@Composable
+internal fun TitleLine(
+    title: String,
+    time: String,
+    bold: Boolean,
+    unread: Boolean = false,
+    urgent: Boolean = false,
+) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (unread) {
             Box(
                 Modifier.padding(end = 8.dp)
                     .size(7.dp)
                     .background(MaterialTheme.colorScheme.primary, CircleShape),
+            )
+        }
+        if (urgent) {
+            Text(
+                stringResource(R.string.inbox_urgent),
+                Modifier.padding(end = 8.dp),
+                color = fire(),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
             )
         }
         Text(

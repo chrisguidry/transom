@@ -36,6 +36,7 @@ use delivery::Push;
 pub(crate) use delivery::deliver_due;
 pub(crate) use signing_out::signed_out;
 use vapid::Vapid;
+use wakes::Priority;
 pub(crate) use wakes::wake_due;
 
 /// How long a push service keeps an arrival for a browser that is offline,
@@ -113,13 +114,81 @@ pub(crate) async fn announce(
     } else {
         return Ok(());
     };
+    push_each(app, exchange, &payload, ttl, Priority::High, pipe).await
+}
+
+/// How a revision of an ongoing exchange reaches its recipients' devices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Revision {
+    /// A start, or an update that makes a sound: shown as an arrival, and
+    /// the phones woken at once.
+    Sounding,
+    /// An update that makes no sound: no web push, since an open page
+    /// redraws from its live feed and a browser shows nothing it has not
+    /// been sent, and the phones woken when they next wake anyway.
+    Quiet,
+    /// The end, which closes or redraws what still shows, quietly.
+    Ended,
+}
+
+/// Pushes a revision of the ongoing `exchange` to the devices of its
+/// recipients, but its sender's, by queueing each in `pipe`.
+pub(crate) async fn revise(
+    app: &App,
+    exchange: &Exchange,
+    revision: Revision,
+    pipe: &mut redis::Pipeline,
+) -> Result<(), Failure> {
+    let now = records::now();
+    match revision {
+        Revision::Sounding => {
+            let payload = arrival(app, exchange).await?;
+            let ttl = arrival_ttl(exchange, now);
+            push_each(app, exchange, &payload, ttl, Priority::High, pipe).await
+        }
+        Revision::Ended => {
+            let payload = json!({
+                "event": "ended",
+                "id": exchange.id,
+                "revision": exchange.revision(),
+            });
+            push_each(app, exchange, &payload, KEEP_ENDED, Priority::Normal, pipe).await
+        }
+        Revision::Quiet => {
+            for identity in recipients(app, exchange).await? {
+                let devices = devices::of(app, &identity).await?;
+                wakes::enqueue(pipe, app, &identity, &devices, now, Priority::Normal);
+            }
+            Ok(())
+        }
+    }
+}
+
+/// The identities whose devices hear of `exchange`: the one it was sent
+/// to and that identity's members, but its sender.
+async fn recipients(app: &App, exchange: &Exchange) -> Result<Vec<String>, Failure> {
     let mut to = vec![exchange.recipient.clone()];
     to.extend(identities::members(&app.store, &exchange.recipient).await?);
-    for identity in to.iter().filter(|identity| **identity != exchange.sender) {
+    to.retain(|identity| *identity != exchange.sender);
+    Ok(to)
+}
+
+/// Queues `payload` about `exchange` for each of its recipients' devices,
+/// and wakes their phones at `priority`, in `pipe`.
+async fn push_each(
+    app: &App,
+    exchange: &Exchange,
+    payload: &Value,
+    ttl: i64,
+    priority: Priority,
+    pipe: &mut redis::Pipeline,
+) -> Result<(), Failure> {
+    let now = records::now();
+    for identity in recipients(app, exchange).await? {
         // Each push names the identity it is for, which a browser marks
         // the exchange read as when the person dismisses its notification.
         let mut payload = payload.clone();
-        payload["reader"] = json!(identities::identity(&app.store, identity).await?.name);
+        payload["reader"] = json!(identities::identity(&app.store, &identity).await?.name);
         let payload = payload.to_string();
         let push = Push {
             payload: &payload,
@@ -127,7 +196,7 @@ pub(crate) async fn announce(
             ttl,
             topic: &exchange.id,
         };
-        notify(app, identity, exchange, &push, now, pipe).await?;
+        notify(app, &identity, exchange, &push, now, priority, pipe).await?;
     }
     Ok(())
 }
@@ -148,7 +217,7 @@ pub(crate) async fn repeat(
         ttl: arrival_ttl(exchange, now),
         topic: &exchange.id,
     };
-    notify(app, identity, exchange, &push, now, pipe).await
+    notify(app, identity, exchange, &push, now, Priority::High, pipe).await
 }
 
 /// How many seconds a push service keeps an arrival: until the exchange
@@ -160,7 +229,7 @@ fn arrival_ttl(exchange: &Exchange, now: i64) -> i64 {
 }
 
 /// Queues `push` about `exchange` for each of `identity`'s browsers, and a
-/// wake-up for each of its phones, in `pipe`. A browser hears nothing of a
+/// wake-up at `priority` for each of its phones, in `pipe`. A browser hears nothing of a
 /// very-low exchange: it shows no notification for one, and a browser
 /// that takes a push without showing a notification shows one of its own,
 /// that the site updated in the background.
@@ -170,13 +239,14 @@ async fn notify(
     exchange: &Exchange,
     push: &Push<'_>,
     now: i64,
+    priority: Priority,
     pipe: &mut redis::Pipeline,
 ) -> Result<(), Failure> {
     let devices = devices::of(app, identity).await?;
     if exchange.message.urgency != Urgency::VeryLow {
         delivery::enqueue(pipe, app, identity, &devices, push, now);
     }
-    wakes::enqueue(pipe, app, identity, &devices, now);
+    wakes::enqueue(pipe, app, identity, &devices, now, priority);
     Ok(())
 }
 
@@ -194,7 +264,16 @@ pub(crate) async fn read(app: &App, reader: &str, exchange: &Exchange) -> Result
     };
     let mut pipe = redis::pipe();
     pipe.atomic();
-    notify(app, reader, exchange, &push, records::now(), &mut pipe).await?;
+    notify(
+        app,
+        reader,
+        exchange,
+        &push,
+        records::now(),
+        Priority::High,
+        &mut pipe,
+    )
+    .await?;
     let mut connection = app.store.connection().await?;
     pipe.query_async::<()>(&mut connection).await?;
     Ok(())
@@ -236,6 +315,10 @@ async fn arrival(app: &App, exchange: &Exchange) -> Result<Value, Failure> {
         "choices": choices,
         "urgency": message.urgency.as_str(),
         "disposition": message.disposition().as_str(),
+        // A client sounds when `alerted` is higher than the revision it
+        // last sounded for, and drops a push older than what it shows.
+        "revision": exchange.revision(),
+        "alerted": exchange.lasting.as_ref().map_or(1, |lasting| lasting.alerted),
         "tag": message.key.as_ref().map_or_else(
             || exchange.id.clone(),
             |key| format!("{}:{}:{key}", exchange.sender, exchange.recipient),

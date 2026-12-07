@@ -1,19 +1,28 @@
 ---
 name: send-a-notification
-description: "Tell a person something through transom that needs no answer: a finished task, a status change, an alert, or its resolution. Covers choosing an urgency honestly, a disposition that says whether it is a problem or a resolution, a key so a later message replaces an earlier one, links with titles, a Markdown body, images, and a time to live. Use when work should reach someone's phone or browser and nobody has to decide anything; to ask for a decision, use the ask-a-question skill."
+description: "Tell a person something through transom that needs no answer: a finished task, a status change, an alert, or its resolution. Covers choosing an urgency honestly, a disposition that says whether it is a problem or a resolution, a key so a later message replaces an earlier one, links with titles, a Markdown body, images, and a time to live. Use when work should reach someone's phone or browser and nobody has to decide anything; to ask for a decision, use the ask-a-question skill; for a situation that lasts until it ends, such as an outage, use the report-a-situation skill."
 ---
 
 # Send a notification
 
 A notification is a message with no choices and no prompt. It reaches
-the recipient's phone and browsers, and the recipient can still reply.
-A message needs a `summary`, a `body`, or both.
+the recipient's phone and browsers, and it takes no reply. To hear
+back, ask a question, as the
+[`ask-a-question`](../ask-a-question/SKILL.md) skill describes. A
+message needs a `summary`, a `body`, or both.
+
+A notification is about a moment. When it is about a situation that
+lasts, such as an alert that fires until it resolves, or maintenance
+until 15:00, send it as an ongoing exchange instead, as the
+[`report-a-situation`](../report-a-situation/SKILL.md) skill describes.
+It then shows as going on until it ends, and the end updates it in
+place.
 
 ## Calling transom
 
 If transom's MCP tools are loaded, use them: `notify`, `ask`, `check`,
-`reply`, `withdraw`, `inbox`, and `mark_read`, under the name the
-server was added with, such as `mcp__transom__notify`.
+`reply`, `withdraw`, `inbox`, `mark_read`, `going_on`, `end`, and
+`join`, under the name the server was added with, such as `mcp__transom__notify`.
 
 Otherwise, call the HTTP API with curl. These skills use two variables
 of their own, and transom does not read them. `TRANSOM_URL` is the
@@ -62,7 +71,7 @@ the urgency decides.
 | Disposition | Badge | Use it for |
 |---|---|---|
 | `problem` | Red, `!` | Something is wrong: a failed run, an alert that fires, an error you could not get past. |
-| `resolved` | Green, check mark | A problem you reported earlier has ended. Send it with the problem's `key`. |
+| `resolved` | Green, check mark | A problem you reported earlier has ended. Send it with the problem's `key`. An ongoing problem that ends without a disposition becomes `resolved` by itself. |
 | `question` | Blue, `?` | Something needs an answer. A message with choices or a prompt is one already. |
 | `informational` | None | Anything else: finished work, a status, a record. The default. |
 
@@ -130,6 +139,8 @@ reads a form body whose names are all message fields as those fields.
 A `key` names what the message is about, such as an alert's
 fingerprint or a job's name. A new message from you to the same
 recipient with the same key replaces the earlier one while it is open.
+When the earlier one is an open ongoing exchange, the new message
+updates it instead, as the `report-a-situation` skill describes.
 The earlier exchange ends `replaced`, and the new one names it in
 `replaces`. The recipient's devices show one notification for the key.
 

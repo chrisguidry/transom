@@ -26,6 +26,7 @@ refresh_icon_cache() {
 if [[ "${1:-}" == "--remove" ]]; then
     rm -f "$entry" \
         "$icons/scalable/apps/sh.transom.svg" \
+        "$icons/scalable/apps/sh.transom-urgent.svg" \
         "$icons/symbolic/apps/sh.transom-symbolic.svg" \
         "$icons/symbolic/apps/sh.transom-attention-symbolic.svg" \
         "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/sh.transom.desktop"
@@ -40,7 +41,7 @@ program="$(cd .. && pwd)/target/debug/transom-desktop"
 
 mkdir -p "$data/applications" "$icons/scalable/apps" "$icons/symbolic/apps"
 sed "s|^Exec=transom-desktop|Exec=$program|" data/sh.transom.desktop >"$entry"
-cp data/icons/hicolor/scalable/apps/sh.transom.svg "$icons/scalable/apps/"
+cp data/icons/hicolor/scalable/apps/sh.transom*.svg "$icons/scalable/apps/"
 cp data/icons/hicolor/symbolic/apps/sh.transom-*.svg "$icons/symbolic/apps/"
 update-desktop-database "$data/applications"
 xdg-mime default sh.transom.desktop x-scheme-handler/sh.transom

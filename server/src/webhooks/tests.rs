@@ -171,7 +171,8 @@ async fn a_sender_learns_its_exchange_ended() {
     let receiver = Receiver::start().await;
     let agent = individual(&app, "review-bot").await;
     set_webhook(&app, &agent, "review-bot", &receiver.url).await;
-    let (_, _, sent) = request(&app, "POST", "/@review-bot", &agent, &[], "Note to self").await;
+    let prompt = [("prompt", "")];
+    let (_, _, sent) = request(&app, "POST", "/@review-bot", &agent, &prompt, "Done?").await;
     let sent: Value = serde_json::from_str(&sent).unwrap();
     let id = sent["id"].as_str().unwrap();
     request(

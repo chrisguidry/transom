@@ -15,10 +15,11 @@ import kotlinx.serialization.json.Json
  * it: the sender's [message] and, once there is one, the [reply].
  *
  * [from] and [to] are names with their `@`, and [fromName], [fromPicture], [toName], and
- * [toPicture] are each party's display name and the URL of its picture, when it has them. [url] is
- * absolute only when the server knows its public URL, and otherwise a path such as
- * `/exchanges/01JB…`. [read] is this person's private read state, which the list gives only to the
- * exchange's recipients and which `GET /exchanges/{id}` never gives.
+ * [toPicture] are each party's display name and the URL of its picture, when it has them, and
+ * [toGroup] says whether [to] names a group. [url] is absolute only when the server knows its
+ * public URL, and otherwise a path such as `/exchanges/01JB…`. [read] is this person's private read
+ * state, which the list gives only to the exchange's recipients and which `GET /exchanges/{id}`
+ * never gives.
  *
  * [replaces] is the exchange with the same key that this one ended as `replaced`. [repeats] counts
  * how many times the server has shown an urgent exchange again while it went unread.
@@ -26,6 +27,13 @@ import kotlinx.serialization.json.Json
  * [waiting] says whether the exchange waits on this person's answer, and [replyable] whether this
  * person may reply to it, as the server decides. A server that predates them sends neither, and the
  * inbox decides for itself. A [state] this app does not know reads as [State.UNKNOWN].
+ *
+ * An [ongoing] exchange is about a situation that lasts: it [started], its sender may update it,
+ * each update a [revision] written at [updated], and it ends at [ended], by [endedBy]: `sender`,
+ * `deadline` when its lease ran out, or the recipient's name with its `@`. [until] is the end its
+ * sender planned. [alerted] is the latest revision that made a sound, written at [alertedAt]. For
+ * any other exchange, and from a server that predates them, each time is [created] and each
+ * revision is 1.
  */
 @Serializable
 data class Exchange(
@@ -44,10 +52,22 @@ data class Exchange(
     @SerialName("from_picture") val fromPicture: String? = null,
     @SerialName("to_name") val toName: String? = null,
     @SerialName("to_picture") val toPicture: String? = null,
+    @SerialName("to_group") val toGroup: Boolean = false,
     val replaces: String? = null,
     val repeats: Int = 0,
     val waiting: Boolean? = null,
     val replyable: Boolean? = null,
+    val ongoing: Boolean = false,
+    @Serializable(with = InstantText::class) val started: Instant = created,
+    @Serializable(with = InstantText::class) val updated: Instant = created,
+    val revision: Int = 1,
+    @Serializable(with = InstantText::class) val until: Instant? = null,
+    @Serializable(with = InstantText::class) val ended: Instant? = null,
+    @SerialName("ended_by") val endedBy: String? = null,
+    val alerted: Int = 1,
+    @SerialName("alerted_at")
+    @Serializable(with = InstantText::class)
+    val alertedAt: Instant = created,
 )
 
 /**

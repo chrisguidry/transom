@@ -11,7 +11,7 @@ use zbus::ObjectPath;
 use zbus::object_server::SignalEmitter;
 
 use super::{Shown, menu};
-use crate::tray::{Menu, Picked};
+use crate::tray::{Menu, Picked, Situations};
 
 pub const PATH: &str = "/StatusNotifierItem";
 
@@ -19,6 +19,20 @@ pub const PATH: &str = "/StatusNotifierItem";
 /// and the one that shows while something waits.
 const ICON: &str = "sh.transom-symbolic";
 const ATTENTION_ICON: &str = "sh.transom-attention-symbolic";
+
+/// The icon while something urgent goes on: a full-color icon, since a
+/// host draws a symbolic one in the panel's color and its dot would not
+/// be red.
+const URGENT_ICON: &str = "sh.transom-urgent";
+
+/// The item's `IconName` and `AttentionIconName`.
+pub fn icons(menu: &Menu) -> (&'static str, &'static str) {
+    if menu.situations == Situations::Urgent {
+        (URGENT_ICON, URGENT_ICON)
+    } else {
+        (ICON, ATTENTION_ICON)
+    }
+}
 
 /// An icon as pixels, each a width, a height, and ARGB bytes. The item
 /// names its icons, and sends none this way.
@@ -103,9 +117,9 @@ impl Item {
         false
     }
 
-    #[zbus(property(emits_changed_signal = "const"))]
+    #[zbus(property(emits_changed_signal = "false"))]
     fn icon_name(&self) -> &'static str {
-        ICON
+        icons(&self.showing()).0
     }
 
     #[zbus(property(emits_changed_signal = "const"))]
@@ -123,9 +137,9 @@ impl Item {
         Pixmaps::new()
     }
 
-    #[zbus(property(emits_changed_signal = "const"))]
+    #[zbus(property(emits_changed_signal = "false"))]
     fn attention_icon_name(&self) -> &'static str {
-        ATTENTION_ICON
+        icons(&self.showing()).1
     }
 
     #[zbus(property(emits_changed_signal = "const"))]
@@ -180,6 +194,12 @@ impl Item {
 
     #[zbus(signal)]
     pub async fn new_status(emitter: &SignalEmitter<'_>, status: &str) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    pub async fn new_icon(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    pub async fn new_attention_icon(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 
     #[zbus(signal)]
     pub async fn new_tool_tip(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;

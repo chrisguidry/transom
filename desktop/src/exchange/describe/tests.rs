@@ -7,6 +7,7 @@ fn entry(exchange: Exchange) -> Entry {
         exchange,
         sending: None,
         lost: None,
+        ending: false,
     }
 }
 
@@ -192,4 +193,51 @@ fn the_line_over_a_page_names_both_parties_the_time_and_where_it_stands() {
     open.state = State::Withdrawn;
     let line = page_meta(&entry(open), &TimeZone::UTC);
     assert!(line.ends_with("12:00 PM · Withdrawn"));
+}
+
+#[test]
+fn an_ongoing_row_says_how_long_and_how_often() {
+    use crate::exchange::testing::{end, ongoing};
+    let zone = TimeZone::UTC;
+    let now: Timestamp = "2026-11-19T13:00:00Z".parse().unwrap();
+    let mut hot = ongoing("a", "2026-11-19T12:20:00Z", "2026-11-19T12:58:00Z");
+    hot.message.urgency = crate::exchange::Urgency::Urgent;
+    hot.alerted = 2;
+    hot.alerted_at = hot.updated;
+    assert_eq!(
+        row_meta(&entry(hot.clone()), "@bob", now, &zone, 3),
+        "@alice · for 40m · rose to urgent 2m ago · 3rd time today"
+    );
+    assert_eq!(
+        going_on(&hot, now, &zone).unwrap(),
+        "Going on for 40m · rose to urgent 2m ago"
+    );
+    let ended = end(hot, "2026-11-19T12:42:00Z", "sender");
+    assert_eq!(
+        row_meta(&entry(ended.clone()), "@bob", now, &zone, 2),
+        "@alice · Ended after 22m · 2 times today"
+    );
+    assert_eq!(going_on(&ended, now, &zone), None);
+    assert_eq!(
+        row_meta(&entry(exchange("b")), "@bob", now, &zone, 2),
+        "@alice"
+    );
+}
+
+#[test]
+fn a_sender_is_not_told_an_ongoing_question_waits_for_an_answer() {
+    let mut sent = question("a", &["Silence"]);
+    sent.from = "@bob".to_owned();
+    sent.to = "@alice".to_owned();
+    sent.ongoing = true;
+    assert_eq!(meta(&entry(sent), "@bob"), "To @alice");
+}
+
+#[test]
+fn an_end_by_hand_names_who_it_ends_for() {
+    let mut hot = exchange("a");
+    assert_eq!(end_for(&hot), "End for @bob?");
+    hot.to = "@homelab".to_owned();
+    hot.to_group = true;
+    assert_eq!(end_for(&hot), "End for everyone in @homelab?");
 }

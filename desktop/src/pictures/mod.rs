@@ -54,14 +54,11 @@ impl Pictures {
         self.keep(path, bytes).await
     }
 
-    /// A file holding `name`, an image attached to `exchange`.
-    pub async fn attachment(&self, exchange: &str, name: &str) -> Option<PathBuf> {
-        let path = self.kept(&format!("attachment:{exchange}:{name}"));
-        if tokio::fs::try_exists(&path).await.unwrap_or(false) {
-            return Some(path);
-        }
-        let bytes = self.client.attachment(exchange, name).await.ok()?;
-        self.keep(path, bytes).await
+    /// A file holding the image attached at `url`, as the exchange gives
+    /// it. The URL names the exchange and, for an ongoing one, the
+    /// revision the image belongs to, so it keys the kept file.
+    pub async fn attachment(&self, url: &str) -> Option<PathBuf> {
+        self.picture(url).await
     }
 
     /// Deletes every kept picture, as signing out does.
@@ -138,33 +135,34 @@ mod tests {
     #[tokio::test]
     async fn an_attached_image_is_fetched_into_a_file_and_kept() {
         let mut pair = Pair::start().await;
-        let id = pair.attach("graph.png").await;
+        let url = pair.attached("graph.png").await;
         let pictures = pictures(&pair);
-        let kept = pictures.attachment(&id, "graph.png").await.unwrap();
+        let kept = pictures.attachment(&url).await.unwrap();
         assert_eq!(std::fs::read(&kept).unwrap(), PICTURE);
         pair.server.stop();
-        assert_eq!(pictures.attachment(&id, "graph.png").await, Some(kept));
+        assert_eq!(pictures.attachment(&url).await, Some(kept));
     }
 
     #[tokio::test]
     async fn an_attachment_the_message_does_not_have_is_none() {
         let pair = Pair::start().await;
         let id = pair.tell("Backup finished").await;
-        assert_eq!(pictures(&pair).attachment(&id, "graph.png").await, None);
+        let missing = format!("/exchanges/{id}/attachments/graph.png");
+        assert_eq!(pictures(&pair).attachment(&missing).await, None);
     }
 
     #[tokio::test]
     async fn a_fetch_the_ended_session_refuses_reports_it() {
         let pair = Pair::start().await;
-        let (url, id) = (
+        let (url, attached) = (
             pair.pictured("Backup finished").await,
-            pair.attach("graph.png").await,
+            pair.attached("graph.png").await,
         );
         let (heard, mut hearing) = tokio::sync::mpsc::unbounded_channel();
         let client = Client::new(&pair.server.url, "not-a-token").reporting(3, heard);
         let pictures = Pictures::new(&Places::fresh().cache, client);
         assert_eq!(pictures.picture(&url).await, None);
-        assert_eq!(pictures.attachment(&id, "graph.png").await, None);
+        assert_eq!(pictures.attachment(&attached).await, None);
         let reported = [hearing.try_recv().unwrap(), hearing.try_recv().unwrap()];
         let ended = |heard: &Heard| matches!(heard, Heard::SignedOut { generation: 3, .. });
         assert!(reported.iter().all(ended));

@@ -11,8 +11,9 @@ use serde::Deserialize;
 use super::attachments::Attachment;
 use super::links;
 use super::message::{Choice, Disposition, Link, Message, Urgency};
+use super::ongoing::situation::{self, Situation};
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Fields {
     pub(crate) summary: Option<String>,
     pub(crate) body: Option<String>,
@@ -24,6 +25,9 @@ pub(crate) struct Fields {
     pub(crate) disposition: Option<Disposition>,
     pub(crate) key: Option<String>,
     pub(crate) metadata: Option<BTreeMap<String, String>>,
+    /// What the send says about a situation that lasts, which is not part
+    /// of the message.
+    pub(crate) situation: Situation,
 }
 
 /// Whether `name` is a field of a message in a form or a query string.
@@ -42,12 +46,13 @@ pub(crate) fn is_field(name: &str) -> bool {
             | "disposition"
             | "key"
             | "wait"
-    ) || name.starts_with("metadata.")
+    ) || situation::NAMES.contains(&name)
+        || name.starts_with("metadata.")
 }
 
 /// Takes `ours` or `theirs`, whichever is given, and refuses both given
 /// with different values.
-fn either<T: PartialEq>(
+pub(crate) fn either<T: PartialEq>(
     name: &str,
     ours: Option<T>,
     theirs: Option<T>,
@@ -74,6 +79,7 @@ impl Fields {
             disposition: either("disposition", self.disposition, other.disposition)?,
             key: either("key", self.key, other.key)?,
             metadata: either("metadata", self.metadata, other.metadata)?,
+            situation: self.situation.merge(other.situation)?,
         })
     }
 
@@ -114,6 +120,7 @@ impl Fields {
                     label: value.to_owned(),
                     description: None,
                     id: None,
+                    lasts: None,
                 }),
                 "link" => fields.link.get_or_insert_default().push(Link {
                     href: value.to_owned(),
@@ -121,6 +128,7 @@ impl Fields {
                     title: None,
                 }),
                 "wait" => {}
+                name if situation::NAMES.contains(&name) => fields.situation.set(name, value)?,
                 name => match name.strip_prefix("metadata.") {
                     Some(key) => {
                         fields
@@ -165,6 +173,7 @@ impl Fields {
             metadata: text("metadata")?
                 .map(|value| metadata(&value))
                 .transpose()?,
+            situation: Situation::from_headers(headers)?,
         })
     }
 }
@@ -203,6 +212,7 @@ fn choices(value: &str) -> Result<Vec<Choice>, String> {
                     label,
                     description: None,
                     id: None,
+                    lasts: None,
                 })
                 .map_err(|()| "each choice in Choices must be a string or a token".to_owned())
         })
@@ -260,6 +270,9 @@ pub(crate) struct Document {
     /// may be empty.
     prompt: Option<String>,
     /// How long the message stays open: seconds, or a duration such as 1h.
+    /// For an ongoing message it is the lease, renewed by each send. A
+    /// send without ttl or until keeps the one before; a start without
+    /// either gets the server's default, 7 days.
     ttl: Option<TtlDocument>,
     /// Links that go with the message: each a URL, or an object with an
     /// href, a rel, and a title the recipient sees as the link's label.
@@ -277,9 +290,8 @@ pub(crate) struct Document {
     /// informational.
     disposition: Option<Disposition>,
     /// Names what the message is about, such as an alert's fingerprint. A
-    /// new message with the same key, from you to the same recipient,
-    /// replaces this one while it is open, and takes its place on the
-    /// recipient's devices.
+    /// later send with the same key, from you to the same recipient,
+    /// replaces an open message, or updates an open ongoing one.
     key: Option<String>,
     /// Your own data, returned with the outcome and never shown to the
     /// recipient, such as the id of the session that asked.
@@ -288,6 +300,20 @@ pub(crate) struct Document {
     /// a name and its bytes in base64. The body shows one inline by naming
     /// it, as ![the graph](graph.png).
     attachments: Option<Vec<AttachmentDocument>>,
+    /// true for a situation that lasts, such as an outage. Each later send
+    /// with its key replaces the message and renews the lease, and rings
+    /// only if its urgency rises. It ends by end, or when the lease runs
+    /// out.
+    ongoing: Option<bool>,
+    /// true ends the ongoing message under key, keeping each field this
+    /// send leaves out. A problem ends as resolved.
+    end: Option<bool>,
+    /// When the situation began, such as 2026-12-04T14:02:00Z. A send
+    /// with an older started than the open one's is ignored.
+    started: Option<String>,
+    /// A known end, such as 2026-12-04T15:00:00Z, which is the lease; a
+    /// later until extends it. Give ttl or until, not both.
+    until: Option<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -353,6 +379,7 @@ impl TryFrom<Document> for Fields {
                             label,
                             description: None,
                             id: None,
+                            lasts: None,
                         },
                         ChoiceDocument::Choice(choice) => choice,
                     })
@@ -383,6 +410,18 @@ impl TryFrom<Document> for Fields {
             disposition: document.disposition,
             key: document.key,
             metadata: document.metadata,
+            situation: Situation {
+                ongoing: document.ongoing,
+                end: document.end,
+                started: document
+                    .started
+                    .map(|started| situation::time("started", &started))
+                    .transpose()?,
+                until: document
+                    .until
+                    .map(|until| situation::time("until", &until))
+                    .transpose()?,
+            },
         })
     }
 }

@@ -1,12 +1,16 @@
-//! Replies and read marks this person made here, kept in a file until
-//! the server has them, so an answer clicked while the network is away is
-//! never lost.
+//! Replies, ends, and read marks this person made here, kept in a file
+//! until the server has them, so an answer clicked while the network is
+//! away is never lost.
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use super::client::{Client, Failure, Replied};
+
+/// What a person reads when their answer reached the server after a new
+/// revision of the message replaced the one they answered.
+const STALE: &str = "The message changed first; answer again";
 use crate::exchange::{Exchange, Reply};
 use crate::inbox::Sending;
 
@@ -24,22 +28,33 @@ pub enum Origin {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Queued {
+    /// A reply, to the `revision` of an ongoing exchange that it
+    /// answers, so the server refuses it once a later revision asks
+    /// again.
     Reply {
         exchange: String,
         #[serde(flatten)]
         sending: Sending,
         origin: Origin,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
     },
     Read {
         exchange: String,
         read: bool,
+    },
+    /// An end of an ongoing exchange, made by hand.
+    End {
+        exchange: String,
     },
 }
 
 impl Queued {
     pub fn exchange(&self) -> &str {
         match self {
-            Self::Reply { exchange, .. } | Self::Read { exchange, .. } => exchange,
+            Self::Reply { exchange, .. } | Self::Read { exchange, .. } | Self::End { exchange } => {
+                exchange
+            }
         }
     }
 }
@@ -59,6 +74,9 @@ pub enum Settled {
     },
     /// The server has `exchange` as read or unread now.
     Marked { exchange: String, read: bool },
+    /// The exchange ended, as the server now has it, or had already
+    /// ended when the server took the end.
+    Ended(Option<Box<Exchange>>),
     /// The server refused it in a way it would refuse again, such as a
     /// reply to an exchange that expired.
     Refused(String),
@@ -102,6 +120,13 @@ impl Outbox {
         })
     }
 
+    /// Whether an end of `exchange` waits to be sent.
+    pub fn ending(&self, exchange: &str) -> bool {
+        self.queued
+            .iter()
+            .any(|queued| matches!(queued, Queued::End { exchange: id } if id == exchange))
+    }
+
     /// The read state queued for `exchange`, if there is one: what this
     /// person last decided, which wins over what the server last said.
     pub fn marked(&self, exchange: &str) -> Option<bool> {
@@ -113,7 +138,7 @@ impl Outbox {
 
     /// Queues `item`. A read mark replaces an earlier one for the same
     /// exchange, and a second reply to one exchange is dropped, since the
-    /// first answer wins.
+    /// first answer wins, as is a second end.
     pub fn put(&mut self, item: Queued) {
         match &item {
             Queued::Read { exchange, .. } => self.queued.retain(
@@ -121,6 +146,11 @@ impl Outbox {
             ),
             Queued::Reply { exchange, .. } => {
                 if self.reply_to(exchange).is_some() {
+                    return;
+                }
+            }
+            Queued::End { exchange } => {
+                if self.ending(exchange) {
                     return;
                 }
             }
@@ -178,8 +208,9 @@ pub async fn deliver(
                 exchange,
                 sending,
                 origin,
+                revision,
             } => client
-                .reply(exchange, sending.choice.as_deref(), sending.text.as_deref())
+                .reply(exchange, sending, *revision)
                 .await
                 .map(|replied| match replied {
                     Replied::Accepted(exchange) => Settled::Accepted(exchange),
@@ -189,6 +220,7 @@ pub async fn deliver(
                         origin: *origin,
                         winner,
                     },
+                    Replied::Stale => Settled::Refused(STALE.to_owned()),
                 }),
             Queued::Read { exchange, read } => {
                 let marked = Settled::Marked {
@@ -197,6 +229,7 @@ pub async fn deliver(
                 };
                 client.mark(exchange, me, *read).await.map(|()| marked)
             }
+            Queued::End { exchange } => client.end(exchange).await.map(Settled::Ended),
         };
         match outcome {
             Ok(outcome) => settled(item, outcome),

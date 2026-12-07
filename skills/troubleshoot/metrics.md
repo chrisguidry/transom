@@ -31,11 +31,11 @@ transom serves these series at `/metrics` on `metrics_listen`, in the
   `http` or `mcp`. `issuer` is the issuer's name in the settings, such
   as `authentik` for `TRANSOM_ISSUERS__AUTHENTIK__URL`, or `none` when
   transom does not know the caller's issuer.
-- `state` is `replied`, `withdrawn`, `expired`, `declined`, or
-  `replaced`. `transom_exchanges_created_total` counts only what
-  senders send, so it leaves out the questions that `@transom` asks
-  for consent. `transom_exchanges_ended_total` counts them when they
-  end.
+- `state` is `replied`, `withdrawn`, `expired`, `declined`,
+  `replaced`, or `ended`, for an ongoing exchange that ended.
+  `transom_exchanges_created_total` counts only what senders send, so
+  it leaves out the questions that `@transom` asks for consent.
+  `transom_exchanges_ended_total` counts them when they end.
 - `queue` on the deliveries is `webhook`, `push`, or `wake`. A dropped
   delivery failed for as long as its queue keeps trying: a day for a
   webhook, an hour for a push or a wake-up. `outcome` is one of these:
@@ -45,10 +45,12 @@ transom serves these series at `/metrics` on `metrics_listen`, in the
   - `busy`: an answer asking to be tried again.
   - `forgotten`: an answer that the device no longer exists. transom
     forgets the device.
-- `queue` on the gauges is `webhook`, `push`, `wake`, `repeat`, or
-  `expiry`. The lag is how long the earliest item has been due without
-  a server taking it. It stays at 0 while the maintenance pass keeps
-  up.
+- `queue` on the gauges is `webhook`, `push`, `wake`, `repeat`,
+  `expiry`, `announcement`, or `lapse`. `announcement` holds the pushes
+  and webhooks of an ongoing exchange's changes that no server has sent
+  yet, and `lapse` holds the replies whose `for` runs out. The lag is
+  how long the earliest item has been due without a server taking it.
+  It stays at 0 while the maintenance pass keeps up.
 - `reason` is `no_credentials`, `malformed`, `untrusted_issuer`,
   `invalid`, `issuer_unavailable`, `session_ended`, `issuer_ended`, or
   `cross_site`. `session_ended` is a session that was signed out, went

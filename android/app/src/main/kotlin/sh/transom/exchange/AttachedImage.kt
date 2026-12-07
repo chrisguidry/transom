@@ -19,18 +19,19 @@ import androidx.compose.ui.unit.dp
 import sh.transom.sync.Client
 
 /**
- * One of exchange [id]'s own images, fetched with [client]'s token, described by [alt]. It is as
- * wide as the image, or as the column when the image is wider, as `.body img` is on the web. It
- * takes no room while it loads, and shows [alt] when it cannot be loaded.
+ * One of an exchange's own images, fetched from its [Attachment.url] with [client]'s token,
+ * described by [alt]. The URL names the revision of the message the image belongs to, so an update
+ * that brings another image under the same name fetches it again. It is as wide as the image, or as
+ * the column when the image is wider, as `.body img` is on the web. It takes no room while it
+ * loads, and shows [alt] when it cannot be loaded.
  */
 @Composable
-fun AttachedImage(client: Client, id: String, attachment: Attachment, alt: String) {
+fun AttachedImage(client: Client, attachment: Attachment, alt: String) {
     val image by
-        produceState<Loaded?>(null, client, id, attachment.name) {
+        produceState<Loaded?>(null, client, attachment.url) {
             // Any failure, from a lost connection to bytes that are no image, leaves the image
             // unshown, as a browser shows a broken image by its description.
-            value =
-                Loaded(runCatching { decode(client.attachment(id, attachment.name)) }.getOrNull())
+            value = Loaded(runCatching { decode(client.attachment(attachment.url)) }.getOrNull())
         }
     val loaded = image ?: return
     val bitmap = loaded.bitmap

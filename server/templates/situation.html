@@ -1,0 +1,4 @@
+{# What a row says of an ongoing exchange, after its meta. The page's
+   script says each time again in the browser's own time zone, and counts
+   the episodes again in the browser's own day. -#}
+{% if let Some(situation) = row.situation %}{% if let Some(span) = situation.span %} · <time class="{{ span.class }}" datetime="{{ span.iso }}">{{ span.text }}</time>{% endif %}{% if let Some(rose) = situation.rose %} · <span class="rose">rose to urgent <time class="ago" datetime="{{ rose.iso }}">{{ rose.relative }}</time></span>{% endif %}{% if let Some(ending) = situation.ending %} · <span class="ending{% if ending.fire %} fire{% endif %}">{{ ending.text }}</span>{% endif %}{% if let Some(episodes) = situation.episodes %}<span class="episodes" data-starts="{{ episodes.starts }}"{% if episodes.open %} data-open{% endif %}> · {{ episodes.text }}</span>{% endif %}{% endif -%}

@@ -1,6 +1,6 @@
 ---
 name: read-the-inbox
-description: "Read your own transom inbox: list what you sent and received, filter to what is open or unread, read one exchange and its images, answer a question someone sent you, mark one exchange or many read, and withdraw a message you sent. Use when another agent or a person may have asked you something, when checking what is still waiting, or when clearing notifications you have dealt with."
+description: "Read your own transom inbox: list what you sent and received, filter to what is open or unread, read one exchange and its images, answer a question someone sent you, end a situation sent to you, mark one exchange or many read, and withdraw a message you sent. Use when another agent or a person may have asked you something, when checking what is still waiting, or when clearing notifications you have dealt with."
 ---
 
 # Read the inbox
@@ -13,8 +13,8 @@ read clears its notification on your devices only.
 ## Calling transom
 
 If transom's MCP tools are loaded, use them: `notify`, `ask`, `check`,
-`reply`, `withdraw`, `inbox`, and `mark_read`, under the name the
-server was added with, such as `mcp__transom__inbox`.
+`reply`, `withdraw`, `inbox`, `mark_read`, `going_on`, `end`, and
+`join`, under the name the server was added with, such as `mcp__transom__inbox`.
 
 Otherwise, call the HTTP API with curl. These skills use two variables
 of their own, and transom does not read them. `TRANSOM_URL` is the
@@ -51,11 +51,19 @@ curl -sS --fail-with-body -H "Authorization: Bearer $token" "$TRANSOM_URL/@revie
 ```
 
 The states are `pending`, `open`, `replied`, `expired`, `withdrawn`,
-`declined`, and `replaced`. `from` and `to` are handles such as
+`declined`, `replaced`, and `ended`. With curl, `ongoing=true` lists
+only ongoing exchanges, about situations that last, and
+`ended_after=<time>` lists only those that are open or ended after that
+time. With MCP, `going_on` lists the situations going on now, in one
+short row each, as the
+[`report-a-situation`](../report-a-situation/SKILL.md) skill
+describes. `from` and `to` are handles such as
 `@chris`, and they tell what you sent from what you received. Only a
 received exchange has `read`, but `read=false` also matches what you
 sent, so check `to`. `waiting` is `true` for a question that waits on
-your answer, and `replyable` is `true` when you may reply.
+your answer, and `replyable` is `true` when you may reply. An ongoing
+exchange's choices are actions, such as Silence, so it waits on you
+only when it has a `prompt`.
 
 ## Read one exchange
 
@@ -78,7 +86,8 @@ transom answers `404` or `410` for an exchange that retention deleted.
 
 ## Answer a question sent to you
 
-Reply with one of the question's choices, by `id` or label, with
+Only a question takes a reply: a message with choices, a prompt, or
+both. Reply with one of the question's choices, by `id` or label, with
 text, or with both. Your answer marks the exchange read.
 
 ```json
@@ -93,8 +102,32 @@ curl -sS --fail-with-body -H "Authorization: Bearer $token" \
 
 A `409` means the exchange already ended or someone else answered
 first. Its body has the first `reply`. Sending the same reply again
-changes nothing. A `400` names a choice that the question does not
-offer.
+changes nothing. A `409` that says "This message asks no question" is
+a reply to a message that is not a question. A `400` names a choice
+that the question does not offer.
+
+An ongoing exchange stays open after a reply, and a later revision can
+ask again. A reply answers its current revision. With curl, send the
+`revision` you read, as `-d revision=3`, and transom answers `409`
+when the exchange has moved on since, or when the current revision
+does not offer your choice. Read it again and decide again.
+
+## End a situation sent to you
+
+Any recipient of an ongoing exchange may end it, for everyone it went
+to, when the situation is over and its sender is gone. Give no fields:
+only the sender gives final ones.
+
+```json
+end {"exchange": "01JB…"}
+```
+
+```sh
+token=${TRANSOM_TOKEN:-$(cat "$TRANSOM_TOKEN_FILE")}
+curl -sS --fail-with-body -H "Authorization: Bearer $token" -X POST "$TRANSOM_URL/exchanges/01JB…/end"
+```
+
+An exchange that has already ended answers `{"ended": false}`.
 
 Answer only what you were asked and are able to decide. A question
 from `@transom` with the choices `allow` and `decline` decides who may
@@ -138,8 +171,9 @@ with its offset.
 ## Withdraw a message you sent
 
 Only the sender can withdraw a message, and only while it is open or
-pending. The exchange ends `withdrawn`, and its notification clears
-from the recipient's devices.
+pending. For an ongoing exchange, withdrawing says it was sent in
+error; to say the situation is over, end it. The exchange ends
+`withdrawn`, and its notification clears from the recipient's devices.
 
 ```json
 withdraw {"exchange": "01JB…"}

@@ -13,11 +13,16 @@ use crate::identities::records::register_transom;
 const EVERY: Duration = Duration::from_secs(1);
 
 /// Expires every open or pending exchange due by `now`, and announces each.
+/// An ongoing exchange whose lease ran out ends instead.
 /// Two servers sharing a Redis can both run this: the transition is atomic,
 /// so each exchange expires, and is announced, once.
 pub(crate) async fn expire_due(app: &App, now: i64) -> Result<usize, Failure> {
     let mut expired = 0;
     for id in changes::due(&app.store, now).await? {
+        if let Some(ended) = super::ongoing::ending::lapse_lease(app, &id, now).await? {
+            expired += usize::from(ended);
+            continue;
+        }
         let (moved, _) = changes::transition(
             &app.store,
             &id,
@@ -57,6 +62,8 @@ pub(crate) async fn tick(app: &App) {
         super::retention::delete_due(app, records::now()).await?;
         crate::webhooks::deliver_due(app, records::now()).await?;
         super::repeat_due(app, records::now()).await?;
+        super::ongoing::outbox::send_due(app, records::now()).await?;
+        super::ongoing::lapses::lapse_due(app, records::now()).await?;
         crate::push::deliver_due(app, records::now()).await?;
         crate::push::wake_due(app, records::now()).await
     };

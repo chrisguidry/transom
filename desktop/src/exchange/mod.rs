@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 /// transom's own identity, which sends consent requests and invitations.
 pub const TRANSOM: &str = "@transom";
 
+/// `ended_by` for an ongoing exchange whose lease ran out.
+pub const DEADLINE: &str = "deadline";
+
 /// One exchange. `from` and `to` are names with their `@`. `url` is
 /// absolute only when the server knows its public URL. `read` is this
 /// person's private read state, which the list gives only to the
@@ -40,6 +43,9 @@ pub struct Exchange {
     pub to_name: Option<String>,
     #[serde(default)]
     pub to_picture: Option<String>,
+    /// Whether `to` names a group, whose every member an end reaches.
+    #[serde(default)]
+    pub to_group: bool,
     /// The exchange with the same key that this one ended as `replaced`.
     #[serde(default)]
     pub replaces: Option<String>,
@@ -54,16 +60,78 @@ pub struct Exchange {
     pub waiting: Option<bool>,
     #[serde(default)]
     pub replyable: Option<bool>,
+    /// Whether this is about a situation that lasts until it ends, which
+    /// the fields after it describe. A server that predates ongoing
+    /// exchanges sends none of them, and each reads as an exchange that
+    /// is not ongoing.
+    #[serde(default)]
+    pub ongoing: bool,
+    #[serde(default)]
+    pub started: Option<Timestamp>,
+    #[serde(default)]
+    pub updated: Option<Timestamp>,
+    /// 1 at the start, and one more for each update, end, and lapsed
+    /// reply.
+    #[serde(default = "first")]
+    pub revision: u64,
+    /// The known end its sender gave, which stays after the end.
+    #[serde(default)]
+    pub until: Option<Timestamp>,
+    #[serde(default)]
+    pub ended: Option<Timestamp>,
+    /// `sender`, `deadline`, or the handle of the recipient who ended it.
+    #[serde(default)]
+    pub ended_by: Option<String>,
+    /// The latest revision that made a sound, and when it was written.
+    #[serde(default = "first")]
+    pub alerted: u64,
+    #[serde(default)]
+    pub alerted_at: Option<Timestamp>,
+}
+
+fn first() -> u64 {
+    1
 }
 
 impl Exchange {
-    /// The disposition the exchange's badge shows.
+    /// The disposition the exchange's badge shows: the one the server
+    /// gives, which turns a problem resolved when someone ends it.
     pub fn disposition(&self) -> Disposition {
         self.message.disposition.unwrap_or(if self.question {
             Disposition::Question
         } else {
             Disposition::Informational
         })
+    }
+
+    /// Whether this copy may replace `kept`, the one held before it. A
+    /// copy of an earlier revision never does, since a change stream and
+    /// an answer to a request can arrive in either order.
+    pub fn supersedes(&self, kept: &Exchange) -> bool {
+        self.revision >= kept.revision
+    }
+
+    /// When the latest revision was written, which the inbox sorts and
+    /// dates rows by. An exchange that is not ongoing has one revision.
+    pub fn updated(&self) -> Timestamp {
+        self.updated.unwrap_or(self.created)
+    }
+
+    /// When the situation started, which its sender may have given.
+    pub fn started(&self) -> Timestamp {
+        self.started.unwrap_or(self.created)
+    }
+
+    /// Whether this is an ongoing exchange that has not ended.
+    pub fn going_on(&self) -> bool {
+        self.ongoing && self.state == State::Open
+    }
+
+    /// Whether its sound rose to urgent with an update, so the inbox says
+    /// when.
+    pub fn rose_to_urgent(&self) -> Option<Timestamp> {
+        let urgent = self.going_on() && self.message.urgency == Urgency::Urgent;
+        (urgent && self.alerted > 1).then(|| self.alerted_at.unwrap_or(self.updated()))
     }
 
     /// The sender as clients show it: its display name, or its handle.
@@ -236,119 +304,7 @@ impl<'de> Deserialize<'de> for Urgency {
 }
 
 #[cfg(test)]
-pub(crate) mod testing {
-    use super::*;
-
-    /// An open notification from `@alice` to `@bob`, for tests to change.
-    pub(crate) fn exchange(id: &str) -> Exchange {
-        Exchange {
-            id: id.to_owned(),
-            url: format!("/exchanges/{id}"),
-            state: State::Open,
-            question: false,
-            from: "@alice".to_owned(),
-            to: "@bob".to_owned(),
-            created: "2026-11-19T12:00:00Z".parse().unwrap(),
-            message: Message {
-                summary: Some(format!("Summary of {id}")),
-                ..Message::default()
-            },
-            reply: None,
-            expires: None,
-            read: Some(false),
-            from_name: None,
-            from_picture: None,
-            to_name: None,
-            to_picture: None,
-            replaces: None,
-            repeats: 0,
-            waiting: None,
-            replyable: None,
-        }
-    }
-
-    /// `exchange` as a question with `labels` as its choices.
-    pub(crate) fn question(id: &str, labels: &[&str]) -> Exchange {
-        let mut exchange = exchange(id);
-        exchange.question = true;
-        exchange.message.choices = labels
-            .iter()
-            .map(|label| Choice {
-                label: (*label).to_owned(),
-                description: None,
-                id: None,
-            })
-            .collect();
-        exchange
-    }
-
-    pub(crate) fn reply(by: &str, choice: Option<&str>, text: Option<&str>) -> Reply {
-        Reply {
-            choice: choice.map(str::to_owned),
-            text: text.map(str::to_owned),
-            by: by.to_owned(),
-            at: "2026-11-19T12:05:00Z".parse().unwrap(),
-            by_name: None,
-            by_picture: None,
-        }
-    }
-}
+pub(crate) mod testing;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_exchange_reads_what_the_server_writes() {
-        let exchange: Exchange = serde_json::from_str(
-            r#"{"id": "01JB", "url": "/exchanges/01JB", "state": "open", "question": true,
-                "from": "@alice", "to": "@bob", "created": "2026-11-04T09:30:00.123Z",
-                "message": {"summary": "Restart?", "body": null, "attachments": null,
-                            "choices": [{"label": "Restart", "id": "restart"}, {"label": "Leave it"}],
-                            "urgency": "louder-than-anything", "link": null, "new_field": 1},
-                "reply": null, "read": false}"#,
-        )
-        .unwrap();
-        assert_eq!(exchange.state, State::Open);
-        assert_eq!(exchange.message.urgency, Urgency::Normal);
-        assert_eq!(exchange.message.choices[0].key(), "restart");
-        assert_eq!(exchange.message.choices[1].key(), "Leave it");
-        assert_eq!(exchange.disposition(), Disposition::Question);
-        assert_eq!(exchange.message.attachments, Vec::<Attachment>::new());
-    }
-
-    #[test]
-    fn an_exchange_reads_the_states_of_a_later_server() {
-        let read = |state: &str| {
-            let json = format!(
-                r#"{{"id": "01JB", "url": "/exchanges/01JB", "state": "{state}", "question": false,
-                    "from": "@alice", "to": "@bob", "created": "2026-11-04T09:30:00Z",
-                    "message": {{"summary": "Disk hot"}}, "waiting": false, "replyable": false}}"#
-            );
-            let exchange: Exchange = serde_json::from_str(&json).unwrap();
-            (exchange.state, exchange.waiting, exchange.replyable)
-        };
-        assert_eq!(read("ended"), (State::Ended, Some(false), Some(false)));
-        assert_eq!(read("snoozed"), (State::Unknown, Some(false), Some(false)));
-    }
-
-    #[test]
-    fn a_message_that_names_no_disposition_is_a_question_or_informational() {
-        let mut told = testing::exchange("a");
-        assert_eq!(told.disposition(), Disposition::Informational);
-        assert_eq!(
-            testing::question("b", &["Yes"]).disposition(),
-            Disposition::Question
-        );
-        told.message.disposition = Some(Disposition::Problem);
-        assert_eq!(told.disposition(), Disposition::Problem);
-    }
-
-    #[test]
-    fn a_title_falls_back_to_the_body() {
-        let mut exchange = testing::exchange("a");
-        exchange.message.summary = None;
-        exchange.message.body = Some("# Backup finished\n\nIn 4 minutes.".to_owned());
-        assert_eq!(describe::title(&exchange), "Backup finished");
-    }
-}
+mod tests;

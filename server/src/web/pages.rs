@@ -7,6 +7,7 @@ use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use serde_json::Value;
 
+pub(crate) use super::exchange_page::{Role, exchange};
 use super::inbox::Inbox;
 use super::{markdown, qr};
 use crate::app::Failure;
@@ -65,7 +66,7 @@ pub(super) fn title(message: &Value) -> String {
     title
 }
 
-fn page(template: &impl Template) -> Result<Response, Failure> {
+pub(super) fn page(template: &impl Template) -> Result<Response, Failure> {
     let html = template
         .render()
         .map_err(|error| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -93,7 +94,7 @@ pub(super) fn initials(name: &str) -> String {
 /// page's Content Security Policy allows images from nowhere else, and
 /// the browser may have reached transom by another name than its public
 /// URL.
-fn same_origin(url: &str) -> String {
+pub(super) fn same_origin(url: &str) -> String {
     url::Url::parse(url).map_or_else(
         |_| url.to_owned(),
         |url| url[url::Position::BeforePath..].to_owned(),
@@ -102,14 +103,15 @@ fn same_origin(url: &str) -> String {
 
 /// A party to an exchange, as a page shows it: by its display name, or
 /// its handle when it has none, and by its picture, or its initials.
+#[derive(Clone)]
 pub(crate) struct Party {
-    handle: String,
-    name: String,
+    pub(super) handle: String,
+    pub(super) name: String,
     /// Whether the name is a display name, which the exchange page shows
     /// the handle beside.
-    named: bool,
-    picture: Option<String>,
-    initials: String,
+    pub(super) named: bool,
+    pub(super) picture: Option<String>,
+    pub(super) initials: String,
 }
 
 impl Party {
@@ -135,6 +137,7 @@ impl Party {
 /// messages shows at a glance which are problems, which resolved, and
 /// which ask something. An informational message has none. The Android
 /// app draws the same glyphs from the same paths, in `Badge.kt`.
+#[derive(Clone, Copy)]
 pub(crate) struct Badge {
     /// The disposition, which the stylesheet colors the badge by.
     pub(crate) class: &'static str,
@@ -170,10 +173,13 @@ struct InboxPage {
     inbox: Inbox,
     /// The ids Mark all read marks, as the form sends them.
     unread_ids: Vec<String>,
+    /// The ids Ongoing's own Mark all read marks.
+    ongoing_ids: Vec<String>,
 }
 
 /// An identity's list, as `inbox::inbox` sorts it: what waits on the
-/// viewer, then what the viewer has not read, then everything earlier.
+/// viewer, then what is going on, then what the viewer has not read, then
+/// everything earlier.
 pub(crate) fn inbox(me: &str, name: &str, exchanges: &[Value]) -> Result<Response, Failure> {
     let inbox = super::inbox::inbox(exchanges, &format!("@{me}"), jiff::Timestamp::now());
     page(&InboxPage {
@@ -181,144 +187,12 @@ pub(crate) fn inbox(me: &str, name: &str, exchanges: &[Value]) -> Result<Respons
         reader: me.to_owned(),
         name: name.to_owned(),
         unread_ids: inbox.unread_ids().into_iter().map(str::to_owned).collect(),
+        ongoing_ids: inbox
+            .unread_ongoing_ids()
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
         inbox,
-    })
-}
-
-pub(crate) struct ChoicePage {
-    key: String,
-    label: String,
-    description: String,
-}
-
-pub(crate) struct ReplyPage {
-    by: String,
-    when: LongWhen,
-    choice: Option<String>,
-    text: Option<String>,
-}
-
-#[derive(Template)]
-#[template(path = "exchange.html")]
-struct ExchangePage {
-    me: Option<String>,
-    id: String,
-    summary: String,
-    body: String,
-    /// The images the body did not place: each one's name and URL.
-    images: Vec<(String, String)>,
-    links: Vec<(String, String)>,
-    from: Party,
-    to: Party,
-    badge: Option<Badge>,
-    when: LongWhen,
-    /// Where the exchange stands, in words, unless it is still open.
-    standing: Option<&'static str>,
-    reply: Option<ReplyPage>,
-    choices: Vec<ChoicePage>,
-    prompt: String,
-    reader: Option<String>,
-    can_reply: bool,
-    can_withdraw: bool,
-    live: bool,
-}
-
-/// What the viewer may do with an exchange.
-pub(crate) struct Role {
-    pub(crate) recipient: bool,
-    pub(crate) sender: bool,
-}
-
-pub(crate) fn exchange(me: &str, exchange: &Value, role: &Role) -> Result<Response, Failure> {
-    let message = &exchange["message"];
-    let id = text(&exchange["id"]);
-    let attached: Vec<(String, String)> = message["attachments"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default()
-        .iter()
-        .map(|attachment| {
-            let name = text(&attachment["name"]);
-            let url = format!("/exchanges/{id}/attachments/{name}");
-            (name, url)
-        })
-        .collect();
-    let (body, shown) =
-        markdown::render_with(message["body"].as_str().unwrap_or_default(), &attached);
-    // The images the body did not place are shown after it.
-    let images = attached
-        .into_iter()
-        .filter(|(name, _)| !shown.contains(name))
-        .collect();
-    let state = text(&exchange["state"]);
-    let choices: Vec<ChoicePage> = message["choices"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default()
-        .iter()
-        .map(|choice| ChoicePage {
-            key: choice["id"]
-                .as_str()
-                .unwrap_or(choice["label"].as_str().unwrap_or_default())
-                .to_owned(),
-            label: text(&choice["label"]),
-            description: markdown::render(choice["description"].as_str().unwrap_or_default()),
-        })
-        .collect();
-    let label_of = |key: &str| {
-        choices
-            .iter()
-            .find(|choice| choice.key == key)
-            .map_or(key.to_owned(), |choice| choice.label.clone())
-    };
-    let reply = exchange["reply"].as_object().map(|reply| ReplyPage {
-        by: reply.get("by_name").and_then(Value::as_str).map_or_else(
-            || reply.get("by").map(text).unwrap_or_default(),
-            str::to_owned,
-        ),
-        when: when(reply.get("at").unwrap_or(&Value::Null)),
-        choice: reply.get("choice").and_then(Value::as_str).map(label_of),
-        text: reply.get("text").and_then(Value::as_str).map(str::to_owned),
-    });
-    let links = message["link"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default()
-        .iter()
-        .map(|link| {
-            let href = text(&link["href"]);
-            let label = match (link["title"].as_str(), link["rel"].as_str()) {
-                (Some(title), _) => title.to_owned(),
-                (None, Some(rel)) => format!("{rel}: {href}"),
-                (None, None) => href.clone(),
-            };
-            (href, label)
-        })
-        .collect();
-    let open = state == "open";
-    page(&ExchangePage {
-        me: Some(me.to_owned()),
-        id,
-        summary: title(message),
-        body,
-        images,
-        links,
-        from: Party::of(exchange, "from"),
-        to: Party::of(exchange, "to"),
-        badge: Badge::of(message),
-        when: when(&exchange["created"]),
-        prompt: message["prompt"]
-            .as_str()
-            .filter(|prompt| !prompt.is_empty())
-            .unwrap_or("Add a note, if you like")
-            .to_owned(),
-        reader: role.recipient.then(|| me.to_owned()),
-        can_reply: exchange["replyable"] == true,
-        can_withdraw: role.sender && (open || state == "pending"),
-        live: open || state == "pending",
-        standing: standing(&state, exchange["question"] == true),
-        reply,
-        choices,
     })
 }
 

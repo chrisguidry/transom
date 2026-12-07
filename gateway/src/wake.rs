@@ -1,7 +1,8 @@
 //! `POST /`: a server asks the gateway to wake one phone.
 //!
-//! - `{"token": "<FCM installation ID>"}`, and nothing else, as JSON of
-//!   at most 4 KiB.
+//! - `{"token": "<FCM installation ID>"}`, and optionally `"priority"`,
+//!   `high` or `normal`, which defaults to `high`, and nothing else, as
+//!   JSON of at most 4 KiB.
 //! - `202 Accepted` when FCM took the wake-up.
 //! - `404 Not Found` when FCM will never deliver to the token, so the
 //!   server can forget the device.
@@ -22,7 +23,7 @@ use axum::routing::post;
 use serde::Deserialize;
 
 use crate::app::{App, Failure};
-use crate::fcm::{self, Sent};
+use crate::fcm::{self, Priority, Sent};
 use crate::limits::fingerprint;
 
 /// The largest body the gateway reads. An installation ID is 22
@@ -39,13 +40,18 @@ pub(crate) fn router() -> Router<Arc<App>> {
 #[serde(deny_unknown_fields)]
 struct Wake {
     token: String,
+    /// A server that predates priorities sends none, and every wake-up
+    /// it sends is one that should arrive at once.
+    #[serde(default)]
+    priority: Priority,
 }
 
 async fn wake(State(app): State<Arc<App>>, body: Bytes) -> Result<StatusCode, Failure> {
-    let Ok(Wake { token }) = serde_json::from_slice(&body) else {
+    let Ok(Wake { token, priority }) = serde_json::from_slice(&body) else {
         return Err(Failure::new(
             StatusCode::BAD_REQUEST,
-            "the body must be {\"token\": \"<FCM installation ID>\"}",
+            "the body must be {\"token\": \"<FCM installation ID>\"}, \
+             with an optional \"priority\" of \"high\" or \"normal\"",
         ));
     };
     if token.is_empty() {
@@ -83,6 +89,7 @@ async fn wake(State(app): State<Arc<App>>, body: Bytes) -> Result<StatusCode, Fa
         &credentials.project,
         &access_token,
         &token,
+        priority,
     )
     .await;
     match sent {

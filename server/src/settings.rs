@@ -59,6 +59,12 @@ pub(crate) struct Settings {
     #[serde(default = "defaults::retention", deserialize_with = "duration")]
     pub(crate) retention: Duration,
 
+    /// The lease of an ongoing exchange whose send gives neither `ttl` nor
+    /// `until`: how long it stays open after its latest send before it
+    /// ends with no end reported. Seconds, or a duration such as `7d`.
+    #[serde(default = "defaults::ongoing_ttl", deserialize_with = "duration")]
+    pub(crate) ongoing_ttl: Duration,
+
     /// A URL transom sends a GET to every `watchdog_interval` while it can
     /// reach Redis, for a dead man's switch such as a healthchecks.io
     /// check. Without it, transom pings nothing.
@@ -179,6 +185,13 @@ pub(crate) mod defaults {
 
     pub(crate) fn retention() -> std::time::Duration {
         std::time::Duration::from_hours(48)
+    }
+
+    /// A week, since a sender such as Sonarr's health check sends its
+    /// problem once and never repeats it, and a shorter lease would end a
+    /// problem that is still there.
+    pub(crate) fn ongoing_ttl() -> std::time::Duration {
+        std::time::Duration::from_hours(7 * 24)
     }
 
     pub(crate) fn watchdog_interval() -> std::time::Duration {

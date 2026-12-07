@@ -2,7 +2,9 @@
 // that arrives, clears it when the exchange ends anywhere, is read on any
 // device, or is deleted, marks the exchange read when the person dismisses
 // it, and sends the reply when a notification's button is a choice. When
-// the browser's session ends, it clears them all and says so.
+// the browser's session ends, it clears them all and says so. An ongoing
+// exchange's notification that still shows is redrawn, without a sound,
+// with each revision and with its end.
 
 // A new worker takes over as soon as it installs, rather than once every
 // page has closed, so the push handlers change with a deploy. It keeps no
@@ -15,7 +17,9 @@ self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim(
 self.addEventListener("push", (event) => {
   const push = event.data ? event.data.json() : null;
   if (push && push.event === "received") {
-    event.waitUntil(show(push));
+    event.waitUntil(arrive(push));
+  } else if (push && push.event === "ended" && push.revision) {
+    event.waitUntil(end(push));
   } else if (push && ["ended", "read", "gone"].includes(push.event)) {
     // A read of many exchanges at once names them all in `ids`.
     event.waitUntil(clear(push.ids || [push.id]));
@@ -65,23 +69,134 @@ async function signedIn() {
   }
 }
 
+// The server pushes an arrival only for a revision that sounds: a start,
+// an update that raised the urgency, or an urgent repeat. A push service
+// may deliver one late, after the exchange changed or ended, and a late
+// push changes nothing: not a notification that shows a later revision or
+// the end, and, for an urgent push, which may be a repeat that the end
+// came after, not one the person dismissed once the exchange is no longer
+// open. A server that cannot be reached is taken to still have it open.
+async function arrive(push) {
+  const shown = await showing(push.id);
+  if (shown && (shown.data.ended || shown.data.revision > (push.revision ?? 0))) return;
+  if (!shown && push.urgency === "urgent" && !(await stillOpen(push.id))) return;
+  return show(push);
+}
+
+async function stillOpen(id) {
+  try {
+    const response = await fetch(`/exchanges/${id}`, { headers: { accept: "application/json" } });
+    return !response.ok || (await response.json()).state === "open";
+  } catch {
+    return true;
+  }
+}
+
 // The urgency decides how a notification shows: urgent and high stay up
 // until the person acts on them, and low makes no sound. The server sends
 // no push for very-low, which only the inbox shows. A notification that
 // takes the place of one with the same tag, as a repeat or a message with
-// the same key does, alerts again unless it is silent.
-async function show(push) {
-  const silent = push.urgency === "low";
+// the same key does, alerts again unless it is silent, and a quiet redraw
+// is silent.
+async function show(push, quiet = false) {
+  const silent = quiet || push.urgency === "low";
   return self.registration.showNotification(push.title, {
     body: push.body,
     icon: await picture(push.icon, BADGES[push.disposition]),
     tag: push.tag || push.id,
     data: push,
-    requireInteraction: push.urgency === "urgent" || push.urgency === "high",
+    requireInteraction: !push.ended && (push.urgency === "urgent" || push.urgency === "high"),
     silent,
     renotify: !silent,
     actions: push.choices.map((choice, index) => ({ action: String(index), title: choice.label })),
   });
+}
+
+// The notification of exchange `id` that still shows, if any. Its tag can
+// be a key that several exchanges share, so it is found by its data.
+async function showing(id) {
+  const shown = await self.registration.getNotifications();
+  return shown.find((notification) => notification.data?.id === id);
+}
+
+// An open page hears every revision on its live feed and passes on each
+// one of an ongoing exchange, which redraws its notification if that
+// still shows and is older. A dismissed one stays dismissed.
+self.addEventListener("message", (event) => {
+  const view = event.data?.redraw;
+  if (view) event.waitUntil(redraw(view));
+});
+
+async function redraw(view) {
+  const shown = await showing(view.id);
+  if (!shown || view.revision <= (shown.data.revision ?? 0)) return;
+  return show(drawn(shown.data, view), true);
+}
+
+// An ongoing exchange's end is quiet: the notification that still shows
+// says how it ended, with no buttons, and one that does not show stays
+// gone. The push names only the exchange, so the worker reads the rest
+// with the session's cookie, and closes the notification if it cannot.
+async function end(push) {
+  const shown = await showing(push.id);
+  if (!shown) return;
+  try {
+    const response = await fetch(`/exchanges/${push.id}`, { headers: { accept: "application/json" } });
+    const view = response.ok ? await response.json() : null;
+    if (view?.state === "ended") return show(drawn(shown.data, view), true);
+  } catch {
+    // Closing below is all that is left to do.
+  }
+  shown.close();
+}
+
+// What the notification `data` showed, redrawn from `view`, a revision of
+// its exchange, as the server draws an arrival.
+function drawn(data, view) {
+  const message = view.message;
+  const ended = view.state === "ended";
+  const body = message.body ?? "";
+  const title = message.summary || body.split("\n")[0] || "A new message";
+  const offered = ended || !view.replyable ? [] : message.choices ?? [];
+  return {
+    ...data,
+    title: clip(title, 120),
+    body: ended ? ending(view) : clip(`${view.from_name ?? view.from}: ${body}`, 300),
+    icon: view.from_picture ?? data.icon,
+    choices: offered.slice(0, 2).map((choice) => ({ label: clip(choice.label, 40), key: choice.id ?? choice.label })),
+    urgency: message.urgency,
+    disposition: message.disposition,
+    revision: view.revision,
+    alerted: view.alerted,
+    ended,
+  };
+}
+
+function clip(text, most) {
+  return [...text].length <= most ? text : `${[...text].slice(0, most - 1).join("")}…`;
+}
+
+// The words of an end, as the inbox says them, by the rules in
+// server/src/web/ongoing.rs: one the server marked resolved, which it does
+// to a problem at every end but its lease's, resolved; a problem whose
+// lease ran out has no end reported; and one with a known end ended early
+// or after how long it lasted.
+function ending(view) {
+  const ended = new Date(view.ended);
+  const lasted = lasting((ended - new Date(view.started)) / 1000);
+  const early = view.until ? (new Date(view.until) - ended) / 1000 : 0;
+  const disposition = view.message.disposition;
+  if (disposition === "resolved") return `Resolved after ${lasted}`;
+  const lapsed = disposition === "problem" && view.ended_by === "deadline";
+  if (lapsed && !view.until) return `No end reported in ${lasted}`;
+  if (early >= 60) return `Ended ${lasting(early)} early`;
+  return `Ended after ${lasted}`;
+}
+
+function lasting(seconds) {
+  if (seconds < 3600) return `${Math.max(1, Math.floor(seconds / 60))}m`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`;
+  return `${Math.floor(seconds / 86400)}d`;
 }
 
 // The badge of each disposition that has one, as the page draws it on the
@@ -197,14 +312,18 @@ self.addEventListener("notificationclick", (event) => {
   event.waitUntil(choice ? answer(push, choice) : open(push));
 });
 
-// A choice is sent as the page sends it, with the session's cookie. If it
-// is refused, as when the session has ended, the exchange opens instead,
+// A choice is sent as the page sends it, with the session's cookie, and
+// with the revision the notification drew, so a button never answers a
+// revision the person did not see. If it is refused, as when the session
+// has ended or the exchange changed since, the exchange opens instead,
 // and a session that has ended sends that page to sign in.
 async function answer(push, choice) {
+  const reply = { choice: choice.key };
+  if (push.revision) reply.revision = push.revision;
   const response = await fetch(`/exchanges/${push.id}/reply`, {
     method: "PUT",
     headers: { "content-type": "application/json", "hx-request": "true" },
-    body: JSON.stringify({ choice: choice.key }),
+    body: JSON.stringify(reply),
   });
   if (!response.ok) {
     await open(push);

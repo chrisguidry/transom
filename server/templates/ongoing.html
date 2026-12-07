@@ -1,0 +1,30 @@
+{# A row of Ongoing: the row of one exchange, or a row that stands for the
+   exchanges that share a title, which opens to them. #}
+{% if row.members.is_empty() %}{% include "card.html" %}{% else %}
+<li class="card merged read compact{% if row.unread %} unread{% endif %}">
+  <details>
+    <summary>
+      <span class="pictured">
+        {% if let Some(picture) = row.pictured.picture %}<img class="avatar" src="{{ picture }}" alt="">{% else %}<span class="avatar initials" aria-hidden="true">{{ row.pictured.initials }}</span>{% endif %}
+        {% if let Some(badge) = row.badge %}{% include "badge.html" %}{% endif %}
+      </span>
+      <span class="text">
+        <span class="line">
+          <span class="summary">{% if row.unread %}<span class="visually-hidden">Unread: </span>{% endif %}{{ row.title }}</span>
+          <time class="when" datetime="{{ row.when.iso }}">{{ row.when.relative }}</time>
+        </span>
+        <span class="meta">{{ row.meta }}</span>
+      </span>
+    </summary>
+    <ul class="exchanges members" aria-label="{{ row.title }}">
+      {% for row in row.members %}{% include "card.html" %}{% endfor %}
+    </ul>
+  </details>
+  {% if row.unread %}
+  <form class="mark-read" hx-post="/@{{ reader }}/read" hx-swap="none" data-undo>
+    {% for id in row.ids %}<input type="hidden" name="exchanges" value="{{ id }}">{% endfor %}
+    <button type="submit" class="quiet" aria-label="Mark read: {{ row.title }}">Mark read</button>
+  </form>
+  {% endif %}
+</li>
+{% endif %}

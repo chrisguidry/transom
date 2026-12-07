@@ -23,7 +23,8 @@ transom is for people who run AI agents, scripts, or alerting, and want
 those to reach them for a decision or a heads-up. You run the server
 yourself. A question waits in your inbox until someone answers it, it
 expires, or the asker withdraws it. transom also sends one-way
-notifications, such as alerts.
+notifications, and situations that last until they end, such as an
+alert that fires or an hour of maintenance.
 
 Agents use transom over HTTP, or over
 [MCP](https://modelcontextprotocol.io/) at `/mcp`. A program can wait
@@ -108,6 +109,9 @@ Now the agent can ask, as in the example at the top.
   a person something that needs no answer.
 - [`ask-a-question`](skills/ask-a-question/SKILL.md): ask a person
   for a decision and get the answer back.
+- [`report-a-situation`](skills/report-a-situation/SKILL.md): tell
+  people about a situation that lasts, keep it current, end it, and
+  check what is going on before disruptive work.
 - [`read-the-inbox`](skills/read-the-inbox/SKILL.md): read and answer
   your own inbox.
 - [`become-a-sender`](skills/become-a-sender/SKILL.md): set up an

@@ -51,6 +51,28 @@ class ShownTest {
         assertEquals(Shown.Asking(entry), entry.shown())
     }
 
+    @Test
+    fun anOngoingExchangeThatEndedWhileItShowedShowsTheEnd() {
+        val entry = entry(question = false, state = State.ENDED)
+        assertEquals(Shown.Ended(entry), entry.shown(Notified("x")))
+    }
+
+    @Test
+    fun anOngoingExchangeThatEndedUnshownHasNone() =
+        assertNull(entry(question = false, state = State.ENDED).shown())
+
+    @Test
+    fun aNotificationUpdatedSinceNotifyingBeganIsNews() {
+        val entry =
+            InboxEntry(
+                exchange("x", question = false, created = 50)
+                    .copy(ongoing = true, updated = Instant.ofEpochSecond(150)),
+                read = false,
+                sending = null,
+            )
+        assertEquals(Shown.Asking(entry), entry.shown())
+    }
+
     @Test fun aReadQuestionDoesNot() = assertNull(entry(read = true).shown())
 
     @Test fun anEndedQuestionDoesNot() = assertNull(entry(state = State.WITHDRAWN).shown())

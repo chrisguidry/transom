@@ -3,10 +3,17 @@
 
 #[cfg(test)]
 mod devices_tests;
+mod exchange_page;
 mod inbox;
 #[cfg(test)]
 mod inbox_tests;
 mod markdown;
+mod ongoing;
+#[cfg(test)]
+mod ongoing_pages_tests;
+mod ongoing_section;
+#[cfg(test)]
+mod ongoing_tests;
 pub(crate) mod pages;
 #[cfg(test)]
 mod parties_tests;
@@ -160,6 +167,11 @@ async fn asset(Path(file): Path<String>) -> Response {
         ),
         "transom.js" => (
             include_str!("static/transom.js"),
+            "text/javascript",
+            "no-cache",
+        ),
+        "ongoing.js" => (
+            include_str!("static/ongoing.js"),
             "text/javascript",
             "no-cache",
         ),

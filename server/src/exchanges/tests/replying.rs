@@ -42,7 +42,6 @@ async fn a_question_waits_on_its_recipient_when_it_asks_for_an_answer() {
             r#"{"summary": "Disk hot", "choices": ["Silence"], "link": [{"href": "https://grafana/d"}]}"#,
             false,
         ),
-        (r#"{"summary": "Disk at 94%"}"#, false),
     ];
     for (body, waits) in cases {
         let id = sent(&pair, body).await;
@@ -52,6 +51,13 @@ async fn a_question_waits_on_its_recipient_when_it_asks_for_an_answer() {
             "{body}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_notification_neither_waits_nor_takes_a_reply() {
+    let pair = pair().await;
+    let id = sent(&pair, r#"{"summary": "Disk at 94%"}"#).await;
+    assert_eq!(seen(&pair, &id).await, [(Some(false), Some(false)); 2]);
 }
 
 #[tokio::test]
