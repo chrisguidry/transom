@@ -15,6 +15,11 @@ updates:
     groups:
       github-actions:
         patterns: ["*"]
+    ignore:
+      # STOP: HASHICORP IS FROZEN. Do not remove this or update these by
+      # hand. HashiCorp is investigating an intrusion, HCSEC-2026-64:
+      # https://discuss.hashicorp.com/t/78844
+      - dependency-name: "hashicorp/*"
   - package-ecosystem: cargo
     directories: ["/"]
     schedule:
@@ -48,6 +53,11 @@ updates:
     groups:
       terraform:
         patterns: ["*"]
+    ignore:
+      # STOP: HASHICORP IS FROZEN. Do not remove this or update these by
+      # hand. HashiCorp is investigating an intrusion, HCSEC-2026-64:
+      # https://discuss.hashicorp.com/t/78844
+      - dependency-name: "*"
   - package-ecosystem: gradle
     directories: ["/android"]
     schedule:
