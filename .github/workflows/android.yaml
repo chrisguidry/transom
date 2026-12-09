@@ -132,45 +132,15 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Name the system images' directory for the cache
-        run: echo "SYSTEM_IMAGES=$ANDROID_HOME/system-images" >> "$GITHUB_ENV"
-      # The system image, and an AVD booted once with its snapshot, so a
-      # run neither downloads the image nor boots Android cold. Like the
-      # other caches, it saves only on main.
-      - name: Restore the AVD
-        id: avd
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.android/avd/*
-            ~/.android/adb*
-            ${{ env.SYSTEM_IMAGES }}/android-37.0/google_apis/x86_64
-          key: avd-android-37.0-google_apis-x86_64
-      - name: Create the AVD and its snapshot
-        if: steps.avd.outputs.cache-hit != 'true'
-        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
-        with:
-          api-level: "37.0"
-          target: google_apis
-          arch: x86_64
-          ram-size: 2048M
-          force-avd-creation: false
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          disable-animations: false
-          script: echo "The AVD has booted, and saves its snapshot as it stops."
-      - name: Save the AVD
-        if: steps.avd.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.android/avd/*
-            ~/.android/adb*
-            ${{ env.SYSTEM_IMAGES }}/android-37.0/google_apis/x86_64
-          key: avd-android-37.0-google_apis-x86_64
       # Android 37 with Google's APIs, the image the app targets, whose
       # Chrome opens the Custom Tab. The API level is written as the SDK
       # names its packages, platforms;android-37.0 and
       # system-images;android-37.0;google_apis;x86_64.
+      #
+      # Each run downloads the image and boots Android cold. The image and
+      # a booted snapshot are 4.6 GB, nearly half of the 10 GB that GitHub
+      # keeps for all of a repository's caches, so caching them would evict
+      # the caches that the other jobs use.
       - name: Run the end-to-end test
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
@@ -178,8 +148,7 @@ jobs:
           target: google_apis
           arch: x86_64
           ram-size: 2048M
-          force-avd-creation: false
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           working-directory: android
           script: ./end-to-end.sh
