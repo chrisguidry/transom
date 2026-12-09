@@ -4,6 +4,13 @@ name: Dependabot auto-merge
 # patch or minor update. main requires the "All checks passed" job, so
 # GitHub merges the pull request once CI passes, and one that fails stays
 # open. A major update waits for a person, a security update included.
+#
+# GitHub merges as whoever turned auto-merge on, and starts no workflow for
+# a push that a workflow's own token made. So the transom-dependabot App
+# turns it on, and the merge runs CI on main, which releases the update and
+# saves the caches for its lockfile. An update to the workflows' actions
+# changes nothing that ships, and an App needs permission to write workflows
+# to merge one, so the workflow's own token turns that one on.
 
 on: pull_request
 
@@ -12,7 +19,14 @@ permissions: {}
 jobs:
   auto-merge:
     name: Turn on auto-merge
-    if: ${{ github.event.pull_request.user.login == 'dependabot[bot]' }}
+    # Only a run that Dependabot starts can read the App's key, which is a
+    # Dependabot secret. Auto-merge stays on through a later push by the
+    # repository's owner. zizmor flags github.actor because the last actor
+    # need not have written the branch's other commits, but the author
+    # check is what limits this job to Dependabot's pull requests.
+    if: >- # zizmor: ignore[bot-conditions]
+      ${{ github.event.pull_request.user.login == 'dependabot[bot]'
+      && github.actor == 'dependabot[bot]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -23,9 +37,19 @@ jobs:
         id: metadata
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
 
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: token
+        if: ${{ steps.metadata.outputs.package-ecosystem != 'github_actions' }}
+        with:
+          # The transom-dependabot App's client ID, which is not a secret.
+          client-id: Iv23li4gRE1t76V9r7Qe
+          private-key: ${{ secrets.DEPENDABOT_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Turn on auto-merge
         if: ${{ steps.metadata.outputs.update-type != 'version-update:semver-major' }}
         run: gh pr merge --auto --squash "$PULL_REQUEST"
         env:
           PULL_REQUEST: ${{ github.event.pull_request.html_url }}
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.token.outputs.token || github.token }}
