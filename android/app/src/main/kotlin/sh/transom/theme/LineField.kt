@@ -7,8 +7,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,13 +27,12 @@ import androidx.compose.ui.unit.sp
 
 /**
  * The web's `input` for a name: one line, ruled, with the accent's outline while focused, and
- * [placeholder] in the muted color while it is empty. [label] is what a screen reader calls it, and
- * the keyboard's Go key calls [onGo].
+ * [placeholder] in the muted color while it is empty. [typed] holds what the person types, [label]
+ * is what a screen reader calls it, and the keyboard's Go key calls [onGo].
  */
 @Composable
 fun LineField(
-    text: String,
-    onChange: (String) -> Unit,
+    typed: TextFieldState,
     label: String,
     placeholder: String,
     onGo: () -> Unit,
@@ -43,8 +43,7 @@ fun LineField(
     val colors = MaterialTheme.colorScheme
     val style = TextStyle(color = colors.onSurface, fontSize = 16.sp)
     BasicTextField(
-        value = text,
-        onValueChange = onChange,
+        state = typed,
         modifier =
             modifier
                 .semantics { contentDescription = label }
@@ -56,7 +55,7 @@ fun LineField(
                 .padding(horizontal = 10.dp, vertical = 9.dp),
         textStyle = style,
         cursorBrush = SolidColor(colors.primary),
-        singleLine = true,
+        lineLimits = TextFieldLineLimits.SingleLine,
         // A name is lowercase, so the keyboard neither capitalizes nor corrects it.
         keyboardOptions =
             KeyboardOptions(
@@ -64,11 +63,11 @@ fun LineField(
                 autoCorrectEnabled = false,
                 imeAction = ImeAction.Go,
             ),
-        keyboardActions = KeyboardActions(onGo = { onGo() }),
+        onKeyboardAction = { onGo() },
         interactionSource = interaction,
-        decorationBox = { field ->
+        decorator = { field ->
             Box {
-                if (text.isEmpty())
+                if (typed.text.isEmpty())
                     Text(placeholder, style = style.copy(color = colors.onSurfaceVariant))
                 field()
             }

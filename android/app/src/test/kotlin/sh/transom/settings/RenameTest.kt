@@ -12,7 +12,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.android.controller.ActivityController
 import sh.transom.LaunchedApp
+import sh.transom.MainActivity
 import sh.transom.signin.Session
 import sh.transom.signin.app
 import sh.transom.signin.awaitHeading
@@ -24,6 +26,8 @@ import sh.transom.testserver.accept
 import sh.transom.testserver.call
 import sh.transom.testserver.field
 import sh.transom.testserver.send
+import sh.transom.theme.paste
+import sh.transom.theme.typed
 
 /** @alice renames herself from Settings, against a real transom. */
 @RunWith(RobolectricTestRunner::class)
@@ -33,6 +37,7 @@ class RenameTest {
     @get:Rule val launched = LaunchedApp()
 
     private lateinit var alice: String
+    private lateinit var activity: ActivityController<MainActivity>
 
     @Before
     fun people() {
@@ -45,7 +50,7 @@ class RenameTest {
     }
 
     private fun settings(session: Session = Session(server.url, alice, "alice")) {
-        launched.signedIn(session)
+        activity = launched.signedIn(session)
         compose.awaitHeading("@alice")
         compose.openSettings()
     }
@@ -103,6 +108,39 @@ class RenameTest {
         settings()
         rename("Alicia")
         compose.awaitText("\"Alicia\" is not a valid name", substring = true)
+    }
+
+    @Test
+    fun aPastedLineBreakIsSentWithTheName() {
+        settings()
+        compose.onNodeWithContentDescription("Rename").paste("ali\ncia\n")
+        compose.press("Rename")
+        compose.awaitText(""""ali\ncia" is not a valid name""", substring = true)
+    }
+
+    @Test
+    fun theNewNameLeavesTheFieldOnceItIsTaken() {
+        settings()
+        rename("alicia")
+        compose.awaitText("@alicia")
+        compose.awaitMain { compose.onNodeWithContentDescription("Rename").typed() == "" }
+    }
+
+    @Test
+    fun aRefusedNameStaysInTheField() {
+        settings()
+        rename("Alicia")
+        compose.awaitText("\"Alicia\" is not a valid name", substring = true)
+        assertEquals("Alicia", compose.onNodeWithContentDescription("Rename").typed())
+    }
+
+    @Test
+    fun turningThePhoneKeepsWhatIsTyped() {
+        settings()
+        compose.onNodeWithContentDescription("Rename").performTextInput("alicia")
+        activity.recreate()
+        compose.awaitHeading("Settings")
+        assertEquals("alicia", compose.onNodeWithContentDescription("Rename").typed())
     }
 
     @Test

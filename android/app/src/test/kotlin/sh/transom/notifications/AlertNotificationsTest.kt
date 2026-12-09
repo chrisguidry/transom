@@ -91,7 +91,12 @@ class AlertNotificationsTest {
         assertEquals(listOf("Alertmanager: Postgres is down"), awaitPosted(id).messages)
     }
 
+    /**
+     * The screen has a phone's density, since Android shrinks a sender's icon to 144dp, which at
+     * Robolectric's own density of 1 is smaller than the 192 pixels the icon is drawn at.
+     */
     @Test
+    @Config(qualifiers = "+xhdpi")
     fun theSendersPictureCarriesTheBadgeOfTheMessagesDisposition() {
         server.portray(alice, "alice", "Alertmanager", png(8, 8))
         val picture = 0xFF000000.toInt()

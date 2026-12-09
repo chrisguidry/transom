@@ -18,14 +18,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
@@ -127,8 +127,8 @@ fun AnswerForm(
     onReply: (String?, String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var text by rememberSaveable { mutableStateOf("") }
-    val note = { text.trim().ifEmpty { null } }
+    val typed = rememberTextFieldState()
+    val note = { typed.text.toString().trim().ifEmpty { null } }
     val focus = LocalFocusManager.current
     // The reply takes the form's place at once, and clearing the focus first puts the keyboard
     // away, which would otherwise stay up over the reply with nothing to type into.
@@ -150,7 +150,7 @@ fun AnswerForm(
         }
         val prompt = message.prompt?.takeIf { it.isNotEmpty() } ?: stringResource(R.string.prompt)
         Text(prompt, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        ReplyBox(text, { text = it }, prompt)
+        ReplyBox(typed, prompt)
         // Any message takes free text, so Reply is always here to send it with no choice. Beside
         // choices it is quiet, so the choices stay the main buttons.
         ActionButton(
@@ -184,13 +184,12 @@ private fun Description(choice: Choice, markdown: Markdown) {
 
 /** The web's `textarea`: three lines tall, ruled, with the accent's outline while focused. */
 @Composable
-private fun ReplyBox(text: String, onChange: (String) -> Unit, label: String) {
+private fun ReplyBox(typed: TextFieldState, label: String) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val colors = MaterialTheme.colorScheme
     BasicTextField(
-        value = text,
-        onValueChange = onChange,
+        state = typed,
         modifier =
             Modifier.fillMaxWidth()
                 .semantics { contentDescription = label }
@@ -203,7 +202,7 @@ private fun ReplyBox(text: String, onChange: (String) -> Unit, label: String) {
         textStyle =
             TextStyle(color = colors.onSurface, fontSize = 16.sp, lineHeight = BodyLineHeight),
         cursorBrush = SolidColor(colors.primary),
-        minLines = 3,
+        lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 3),
         interactionSource = interaction,
     )
 }

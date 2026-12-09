@@ -1,7 +1,7 @@
 # The Android app
 
 The build needs JDK 21 at `JAVA_HOME` and the Android SDK at
-`ANDROID_HOME`, with the `platforms;android-37.0` and
+`ANDROID_HOME`, with the `platforms;android-37.1` and
 `build-tools;37.0.0` packages.  From this directory:
 
 ```
