@@ -61,6 +61,47 @@ pub(crate) struct Claims {
     pub(crate) rest: serde_json::Map<String, serde_json::Value>,
 }
 
+impl Claims {
+    /// The subject whose individual the token signs in as: the string at
+    /// the issuer's `subject_claim`, or `sub` for an issuer without one,
+    /// through the issuer's aliases. A token without a string at the
+    /// `subject_claim` is refused, because `sub` would name a different
+    /// individual than the issuer's other tokens name.
+    pub(crate) fn subject(&self, settings: &IssuerSettings) -> Result<String, String> {
+        let subject = match &settings.subject_claim {
+            None => self.sub.clone(),
+            Some(pointer) => self
+                .string_at(pointer)
+                .ok_or_else(|| format!("the token has no string claim at {pointer}"))?
+                .to_owned(),
+        };
+        Ok(settings.aliases.subject(subject))
+    }
+
+    /// The string at `pointer`, whose first token names a claim in `rest`
+    /// and whose other tokens name a value within that claim. `sub` is not
+    /// in `rest`, so no pointer finds it, and the settings refuse one that
+    /// starts with it.
+    fn string_at(&self, pointer: &str) -> Option<&str> {
+        let tokens = pointer.strip_prefix('/')?;
+        let (first, within) = tokens.split_at(tokens.find('/').unwrap_or(tokens.len()));
+        let claim = self
+            .rest
+            .get(&first.replace("~1", "/").replace("~0", "~"))?;
+        claim.pointer(within)?.as_str()
+    }
+
+    /// The string the issuer's `name_claim` holds, if the token has one.
+    pub(crate) fn name(&self, settings: &IssuerSettings) -> Option<String> {
+        settings
+            .name_claim
+            .as_ref()
+            .and_then(|claim| self.rest.get(claim))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    }
+}
+
 pub(crate) struct Issuer {
     pub(crate) settings: IssuerSettings,
     http: reqwest::Client,

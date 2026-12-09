@@ -208,7 +208,7 @@ async fn verify(parts: &mut Parts, app: &Arc<App>) -> Result<Verified, Failure> 
         refused(app, Refusal::UntrustedIssuer, "none", failure)
     })?;
     let name = issuer.settings.name.as_str();
-    let mut claims = issuer
+    let claims = issuer
         .verify(token)
         .await
         .map_err(|rejection| match rejection {
@@ -225,16 +225,14 @@ async fn verify(parts: &mut Parts, app: &Arc<App>) -> Result<Verified, Failure> 
                 refused(app, Refusal::IssuerUnavailable, name, failure)
             }
         })?;
-    let name = issuer
-        .settings
-        .name_claim
-        .as_ref()
-        .and_then(|claim| claims.rest.remove(claim))
-        .and_then(|value| value.as_str().map(str::to_owned));
+    let subject = claims.subject(&issuer.settings).map_err(|reason| {
+        let failure = unauthorized(Some("invalid_token"), &reason);
+        refused(app, Refusal::Invalid, name, failure)
+    })?;
     Ok(Verified {
         issuer: iss,
-        subject: issuer.settings.aliases.subject(claims.sub),
-        name,
+        subject,
+        name: claims.name(&issuer.settings),
         session: None,
     })
 }

@@ -179,6 +179,10 @@ another subject's individual. Aliases are for an issuer whose subjects
 name workloads, such as a cluster where one agent runs under several
 `ServiceAccount`s. The person who runs the server writes them, and no
 request can add one, so a token still means exactly one individual.
+An issuer's settings can also name a subject claim: a claim in its
+tokens, such as the namespace in a Kubernetes token, whose value is
+the subject in place of `sub`, so every workload of one tenant signs
+in as one individual.
 
 The first time a token arrives that no individual is bound to, it
 becomes a new individual. An agent chooses its name, and a person gets

@@ -29,6 +29,7 @@ impl TestIssuer {
             url: self.url.clone(),
             audience: AUDIENCE.to_owned(),
             name_claim: Some("preferred_username".to_owned()),
+            subject_claim: None,
             ca_file: None,
             token_file: None,
             client_id: None,

@@ -63,7 +63,7 @@ spec:
 | Symptom | Where to look |
 |---|---|
 | `/healthz` answers `503` | Redis: the `transom_redis_errors_total` counter, by `kind`. |
-| A person or an agent cannot sign in | `transom_signin_failures_total` by `reason` and `issuer`. `untrusted_issuer` is a token from an issuer that the settings do not name, and `issuer_unavailable` an issuer that transom could not reach. |
+| A person or an agent cannot sign in | `transom_signin_failures_total` by `reason` and `issuer`. `untrusted_issuer` is a token from an issuer that the settings do not name, `invalid` a token that the issuer's keys or claims reject or that has no string at the issuer's `subject_claim`, and `issuer_unavailable` an issuer that transom could not reach. |
 | A client was signed out | `transom_session_refreshes_total` with `outcome="ended"`: the issuer refused the session's refresh token. |
 | A webhook, push, or wake-up does not arrive | `transom_delivery_attempts_total` by `queue` and `outcome`, and `transom_deliveries_dropped_total`. The log has one line for each delivery. |
 | Messages arrive late | `transom_queue_lag_seconds` by `queue`. It stays at 0 while the maintenance pass keeps up. |

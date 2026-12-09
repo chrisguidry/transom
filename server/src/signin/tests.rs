@@ -279,6 +279,70 @@ async fn signs_an_aliased_subject_in_as_the_subject_it_names() {
     assert_eq!(body, "agent Some(\"chris\")");
 }
 
+/// What sign-in makes of a token with `claims` from an issuer whose
+/// `subject_claim` is `pointer` and whose aliases are `aliases`.
+async fn signed_in_by_claim(
+    pointer: &str,
+    aliases: &str,
+    claims: &serde_json::Value,
+) -> (StatusCode, String) {
+    let test = TestIssuer::start().await;
+    let issuer = Issuer::new(IssuerSettings {
+        subject_claim: Some(pointer.to_owned()),
+        aliases: aliases.parse().unwrap(),
+        ..test.settings()
+    })
+    .unwrap();
+    let (status, _, body) = signed_in(vec![issuer], Some(&test.token_with(claims))).await;
+    (status, body)
+}
+
+const WORKLOAD: &str = "system:serviceaccount:example:fixer";
+
+#[tokio::test]
+async fn a_subject_claim_names_the_individual_in_place_of_sub() {
+    let namespaced = json!({ "sub": WORKLOAD, "kubernetes.io": { "namespace": "example" } });
+    let named = json!({
+        "sub": WORKLOAD,
+        "kubernetes.io": { "namespace": "example" },
+        "preferred_username": "fixer",
+    });
+    let escaped = json!({ "sub": WORKLOAD, "team/name": { "a~b": "example" } });
+    assert_eq!(
+        [
+            signed_in_by_claim("/kubernetes.io/namespace", "", &namespaced).await,
+            signed_in_by_claim("/kubernetes.io/namespace", "example=shared", &namespaced).await,
+            signed_in_by_claim("/kubernetes.io/namespace", "", &named).await,
+            signed_in_by_claim("/team~1name/a~0b", "", &escaped).await,
+        ],
+        [
+            (StatusCode::OK, "example None".to_owned()),
+            (StatusCode::OK, "shared None".to_owned()),
+            (StatusCode::OK, "example Some(\"fixer\")".to_owned()),
+            (StatusCode::OK, "example None".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn refuses_a_token_without_a_string_at_the_subject_claim() {
+    let missing = json!({ "sub": WORKLOAD });
+    let number = json!({ "sub": WORKLOAD, "kubernetes.io": { "namespace": 7 } });
+    let object = json!({ "sub": WORKLOAD, "kubernetes.io": { "namespace": "example" } });
+    assert_eq!(
+        [
+            signed_in_by_claim("/kubernetes.io/namespace", "", &missing)
+                .await
+                .0,
+            signed_in_by_claim("/kubernetes.io/namespace", "", &number)
+                .await
+                .0,
+            signed_in_by_claim("/kubernetes.io", "", &object).await.0,
+        ],
+        [StatusCode::UNAUTHORIZED; 3]
+    );
+}
+
 #[tokio::test]
 async fn challenges_a_request_without_a_token() {
     let test = TestIssuer::start().await;

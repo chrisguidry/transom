@@ -53,8 +53,9 @@ The server's settings trust an issuer by its URL and one audience.
   transom's audience. How you get one depends on the issuer, such as a
   client credentials grant for a service account.
 
-A `401` means the token is missing, expired, for another audience, or
-from an untrusted issuer. A `503` means transom could not reach the
+A `401` means the token is missing, expired, for another audience,
+from an untrusted issuer, or without the claim that the issuer's
+`subject_claim` setting names. A `503` means transom could not reach the
 issuer to check it.
 
 ## Claim a name

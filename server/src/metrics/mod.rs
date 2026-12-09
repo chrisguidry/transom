@@ -116,7 +116,8 @@ pub(crate) enum Refusal {
     Malformed,
     /// The token's issuer is not one the settings name.
     UntrustedIssuer,
-    /// The issuer's keys or claims rejected the token.
+    /// The issuer's keys or claims rejected the token, or it has no string
+    /// at the issuer's `subject_claim`.
     Invalid,
     /// The issuer's keys could not be fetched.
     IssuerUnavailable,

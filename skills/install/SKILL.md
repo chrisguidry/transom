@@ -1,6 +1,6 @@
 ---
 name: install
-description: "Run a transom server and install its apps: Redis with append-only persistence, the image and its tags, the settings file and the TRANSOM_ environment variables, trusted token issuers and their aliases, retention, a watchdog URL, replicas behind one load balancer, the desktop app from its apt repository, and the Android app with Obtainium. Use when setting up transom for the first time, adding an issuer, changing a setting, running more than one server, or installing the Linux or Android app."
+description: "Run a transom server and install its apps: Redis with append-only persistence, the image and its tags, the settings file and the TRANSOM_ environment variables, trusted token issuers, their aliases, and their subject claims, retention, a watchdog URL, replicas behind one load balancer, the desktop app from its apt repository, and the Android app with Obtainium. Use when setting up transom for the first time, adding an issuer, changing a setting, running more than one server, or installing the Linux or Android app."
 ---
 
 # Install transom
@@ -90,6 +90,7 @@ Each issuer takes these fields:
 | `label` | The issuer's name on the sign-in page. |
 | `ca_file` | A CA certificate to trust when transom fetches the issuer's keys, for an issuer that signs its own certificates. |
 | `token_file` | A token to send when transom fetches the issuer's keys, for an issuer that serves them only to callers it knows. transom reads it on every fetch. |
+| `subject_claim` | A JSON pointer to the claim that names the individual in place of `sub`. See below. |
 | `aliases` | Subjects that sign in as another subject's individual. See below. |
 
 For browser sign-in, allow transom's client to redirect to
@@ -108,6 +109,48 @@ TRANSOM_ISSUERS__CLUSTER__ALIASES='system:serviceaccount:example:fixer--*=system
 ```
 
 Only the settings can add an alias. No request can.
+
+### The subject claim
+
+A token's issuer and subject name one individual, and the subject is
+the token's `sub` claim. An issuer whose subjects name workloads can
+name the individual from another claim instead: `subject_claim` is a
+[JSON pointer](https://www.rfc-editor.org/rfc/rfc6901) to a claim whose
+value is a string. For a Kubernetes cluster where each agent runs in a
+namespace of its own, the namespace in a `ServiceAccount` token makes
+every account in it one individual:
+
+```sh
+TRANSOM_ISSUERS__CLUSTER__SUBJECT_CLAIM=/kubernetes.io/namespace
+```
+
+A pointer starts with `/` and separates nested claims with `/`. Write a
+`/` inside a claim's name as `~1`, and a `~` as `~0`. transom refuses
+to start with a pointer that does not start with `/`, that has a `~`
+that is not `~0` or `~1`, or that names `sub`, which is the subject
+without a subject claim.
+
+transom refuses a token, with `401`, when the pointer names no claim in
+it or a claim whose value is not a string. It never falls back to `sub`.
+
+The claim's value is the subject that the rest of the settings see.
+`aliases` match it, not `sub`. `name_claim` still names a new individual
+from a top-level claim.
+
+transom binds an individual to an issuer and a subject, so after
+`subject_claim` is set or changed on an issuer in use, a token's new
+subject is bound to no individual. Its first request becomes a new
+individual, or answers `409` when the token carries no name. A session
+that a browser or the app already started keeps the subject it started
+with. To keep an individual across the change, bind its new subject to
+it before the change. The hash `<redis_prefix>:bindings`, which is
+`transom:bindings` by default, maps each issuer and subject, written as
+a JSON array with no spaces, to an individual's id:
+
+```sh
+id=$(redis-cli HGET transom:bindings '["https://kubernetes.default.svc.cluster.local","system:serviceaccount:example:fixer"]')
+redis-cli HSET transom:bindings '["https://kubernetes.default.svc.cluster.local","example"]' "$id"
+```
 
 ## More than one server
 

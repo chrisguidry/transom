@@ -277,3 +277,55 @@ fn the_ongoing_lease_defaults_to_a_week_and_takes_a_duration() {
         [Some(7 * 24 * 60 * 60), Some(25 * 60 * 60)]
     );
 }
+
+/// The `subject_claim` of an issuer that the environment gives `value`, or
+/// `None` if the settings are refused.
+fn subject_claim(value: &str) -> Option<String> {
+    Settings::load_from(
+        None,
+        Some(environment(&[
+            ("TRANSOM_ISSUERS__CLUSTER__URL", "https://example.com"),
+            ("TRANSOM_ISSUERS__CLUSTER__AUDIENCE", "transom"),
+            ("TRANSOM_ISSUERS__CLUSTER__SUBJECT_CLAIM", value),
+        ])),
+    )
+    .ok()
+    .and_then(|settings| settings.issuers["cluster"].subject_claim.clone())
+}
+
+#[test]
+fn a_subject_claim_is_a_json_pointer() {
+    assert_eq!(
+        [
+            subject_claim("/kubernetes.io/namespace"),
+            subject_claim("/team~1name/a~0b"),
+        ],
+        [
+            Some("/kubernetes.io/namespace".to_owned()),
+            Some("/team~1name/a~0b".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn rejects_a_subject_claim_that_is_not_a_json_pointer() {
+    assert_eq!(
+        [
+            subject_claim("kubernetes.io/namespace"),
+            subject_claim(""),
+            subject_claim("/team~2name"),
+            subject_claim("/team~"),
+        ],
+        [None, None, None, None]
+    );
+}
+
+/// `sub` is the subject without a subject claim, and a pointer into it
+/// finds no string.
+#[test]
+fn rejects_a_subject_claim_in_sub() {
+    assert_eq!(
+        [subject_claim("/sub"), subject_claim("/sub/name")],
+        [None, None]
+    );
+}

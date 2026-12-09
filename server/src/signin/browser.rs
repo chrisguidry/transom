@@ -236,24 +236,17 @@ pub(crate) async fn finish(
     let id_token = tokens["id_token"]
         .as_str()
         .ok_or_else(|| refused("the issuer sent no ID token"))?;
-    let mut claims = issuer
+    let claims = issuer
         .verify_for(id_token, client_id)
         .await
         .map_err(unavailable)?;
     if claims.rest.get("nonce").and_then(|value| value.as_str()) != Some(nonce.as_str()) {
         return Err(refused("the ID token is not for this sign-in"));
     }
-    let name = issuer
-        .settings
-        .name_claim
-        .as_ref()
-        .and_then(|claim| claims.rest.remove(claim))
-        .and_then(|value| value.as_str().map(str::to_owned))
-        .unwrap_or_default();
     let person = SignedIn {
         issuer: issuer.settings.url.clone(),
-        subject: issuer.settings.aliases.subject(claims.sub),
-        name,
+        subject: claims.subject(&issuer.settings).map_err(refused)?,
+        name: claims.name(&issuer.settings).unwrap_or_default(),
         refresh: tokens["refresh_token"]
             .as_str()
             .unwrap_or_default()

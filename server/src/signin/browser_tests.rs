@@ -9,11 +9,21 @@ use super::test_issuer::{Refreshing, TestIssuer};
 use super::{Issuer, Issuers};
 use crate::app::App;
 use crate::app::testing::{TestApp, request};
+use crate::settings::IssuerSettings;
 use crate::store::testing::store;
 
 pub(super) async fn browser_app(secret: Option<&str>, public_url: Option<&str>) -> TestApp {
+    browser_app_with(public_url, |issuer| issuer.browser_settings(secret)).await
+}
+
+/// An app that trusts one test issuer with the settings `settings` makes
+/// for it.
+async fn browser_app_with(
+    public_url: Option<&str>,
+    settings: impl FnOnce(&TestIssuer) -> IssuerSettings,
+) -> TestApp {
     let issuer = TestIssuer::start().await;
-    let issuers = Issuers::of(vec![Issuer::new(issuer.browser_settings(secret)).unwrap()]);
+    let issuers = Issuers::of(vec![Issuer::new(settings(&issuer)).unwrap()]);
     let store = store();
     crate::identities::records::register_transom(&store)
         .await
@@ -129,6 +139,35 @@ async fn a_signed_in_browser_is_its_person() {
     .await;
     assert_eq!(status, StatusCode::OK, "{text}");
     assert!(text.contains("individual"));
+}
+
+/// A browser app whose issuer's `subject_claim` is `pointer`.
+async fn browser_app_by_claim(pointer: &str) -> TestApp {
+    browser_app_with(None, |issuer| IssuerSettings {
+        subject_claim: Some(pointer.to_owned()),
+        ..issuer.browser_settings(None)
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_subject_claim_names_the_person_a_browser_signs_in_as() {
+    let app = browser_app_by_claim("/preferred_username").await;
+    let laptop = session(&sign_in(&app, "laptop-subject", "chris").await);
+    let phone = session(&sign_in(&app, "phone-subject", "chris").await);
+    let (from_laptop, _, _) = request(&app, "GET", "/@chris", "", &[("cookie", &laptop)], "").await;
+    let (from_phone, _, _) = request(&app, "GET", "/@chris", "", &[("cookie", &phone)], "").await;
+    assert_eq!((from_laptop, from_phone), (StatusCode::OK, StatusCode::OK));
+}
+
+#[tokio::test]
+async fn refuses_an_id_token_without_a_string_at_the_subject_claim() {
+    let app = browser_app_by_claim("/absent").await;
+    let (state, nonce, login, _) = begin(&app, "/").await;
+    let path = format!("/login/callback?code=s%7Cchris%7C{nonce}&state={state}");
+    let cookie = format!("__Host-transom-login={login}");
+    let (status, _, _) = request(&app, "GET", &path, "", &[("cookie", &cookie)], "").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

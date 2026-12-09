@@ -85,6 +85,42 @@ fn optional_url<'de, D: serde::Deserializer<'de>>(
         .transpose()
 }
 
+/// A JSON pointer that names a claim other than `sub`.
+fn json_pointer<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    Option::<String>::deserialize(deserializer)?
+        .map(|pointer| match pointer_fault(&pointer) {
+            None => Ok(pointer),
+            Some(fault) => Err(serde::de::Error::custom(format!(
+                "the subject claim {pointer:?} {fault}"
+            ))),
+        })
+        .transpose()
+}
+
+/// What is wrong with `pointer` as a subject claim, if anything. The empty
+/// pointer names the whole set of claims, which is never a string, so a
+/// pointer starts with `/`. A `~` starts an escape, `~0` or `~1`. `sub` is
+/// already the subject without a subject claim, and a pointer into it
+/// finds no string, so a pointer to it would refuse every token.
+fn pointer_fault(pointer: &str) -> Option<&'static str> {
+    let Some(tokens) = pointer.strip_prefix('/') else {
+        return Some("is not a JSON pointer, which starts with /");
+    };
+    if !tokens
+        .split('~')
+        .skip(1)
+        .all(|escaped| escaped.starts_with(['0', '1']))
+    {
+        return Some("has a ~ that is not ~0 or ~1");
+    }
+    if tokens.split('/').next() == Some("sub") {
+        return Some("names sub, which is the subject without a subject claim");
+    }
+    None
+}
+
 /// Seconds, or a duration such as `2d`, read as a message's `ttl` is.
 fn duration<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
     #[derive(Deserialize)]
@@ -138,6 +174,16 @@ pub(crate) struct IssuerSettings {
     /// The claim that names an individual the first time it signs in
     /// without choosing a name.
     pub(crate) name_claim: Option<String>,
+
+    /// A JSON pointer (RFC 6901) to the claim whose string value is the
+    /// subject in place of `sub`, for an issuer whose subjects name
+    /// workloads and whose tokens say which tenant a workload belongs to,
+    /// such as `/kubernetes.io/namespace` for a Kubernetes cluster. A
+    /// token without a string there is refused, so it never falls back to
+    /// `sub` and signs in as someone else. The aliases match the claim's
+    /// value.
+    #[serde(default, deserialize_with = "json_pointer")]
+    pub(crate) subject_claim: Option<String>,
 
     /// A CA certificate to trust when fetching the issuer's keys, for an
     /// issuer like a Kubernetes cluster that signs its own certificates.
