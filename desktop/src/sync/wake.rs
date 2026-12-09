@@ -3,6 +3,7 @@
 //! signal on the system bus, so the app never asks on a timer.
 
 use futures_util::StreamExt;
+use futures_util::stream::BoxStream;
 
 #[zbus::proxy(
     interface = "org.freedesktop.login1.Manager",
@@ -30,38 +31,53 @@ trait Network {
 /// site, which a server on the home network still answers on.
 const CONNECTED: [u32; 2] = [70, 60];
 
-/// Calls `woke` each time the computer wakes or the network connects,
-/// for as long as `system`, a connection to the system bus, is open. A
-/// computer without logind or `NetworkManager` never calls it, and the
-/// feed's own backoff reconnects.
-pub async fn watch(system: zbus::Connection, woke: impl Fn() + Send + 'static) {
+/// The signals that say the computer woke or the network changed, from
+/// a connection to the system bus. A computer without logind or
+/// `NetworkManager` sends neither, and the feed's own backoff reconnects.
+pub struct Signals {
+    sleeps: BoxStream<'static, PrepareForSleep>,
+    networks: BoxStream<'static, StateChanged>,
+}
+
+/// Subscribes to both signals on `system`. The bus has added the match
+/// rules by the time this returns, so every signal sent after it reaches
+/// the app.
+pub async fn subscribe(system: &zbus::Connection) -> Signals {
     let sleeps = async {
-        let proxy = LoginProxy::new(&system).await.ok()?;
+        let proxy = LoginProxy::new(system).await.ok()?;
         proxy.receive_prepare_for_sleep().await.ok()
     }
     .await;
     let networks = async {
-        let proxy = NetworkProxy::new(&system).await.ok()?;
+        let proxy = NetworkProxy::new(system).await.ok()?;
         proxy.receive_state_changed().await.ok()
     }
     .await;
-    let mut sleeps =
-        sleeps.map_or_else(|| futures_util::stream::pending().boxed(), StreamExt::boxed);
-    let mut networks =
-        networks.map_or_else(|| futures_util::stream::pending().boxed(), StreamExt::boxed);
-    loop {
-        tokio::select! {
-            Some(signal) = sleeps.next() => {
-                if signal.args().is_ok_and(|args| !args.start) {
-                    woke();
+    Signals {
+        sleeps: sleeps.map_or_else(|| futures_util::stream::pending().boxed(), StreamExt::boxed),
+        networks: networks
+            .map_or_else(|| futures_util::stream::pending().boxed(), StreamExt::boxed),
+    }
+}
+
+impl Signals {
+    /// Calls `woke` each time the computer wakes or the network
+    /// connects, for as long as the connection is open.
+    pub async fn watch(mut self, woke: impl Fn() + Send + 'static) {
+        loop {
+            tokio::select! {
+                Some(signal) = self.sleeps.next() => {
+                    if signal.args().is_ok_and(|args| !args.start) {
+                        woke();
+                    }
                 }
-            }
-            Some(signal) = networks.next() => {
-                if signal.args().is_ok_and(|args| CONNECTED.contains(&args.state)) {
-                    woke();
+                Some(signal) = self.networks.next() => {
+                    if signal.args().is_ok_and(|args| CONNECTED.contains(&args.state)) {
+                        woke();
+                    }
                 }
+                else => return,
             }
-            else => return,
         }
     }
 }
@@ -87,14 +103,10 @@ mod tests {
     }
 
     impl Watching {
-        /// How many wakes the app has been told of, once it has heard
-        /// every signal sent so far: a wake sent last is always told, so
-        /// what was sent before it has been heard by the time it arrives.
-        async fn wakes_after_one_more(&mut self) -> usize {
-            self.system.wake().await.unwrap();
-            let last = tokio::time::timeout(Duration::from_secs(10), self.wakes.recv());
-            last.await.expect("the wake is heard").unwrap();
-            self.wakes.len()
+        /// Waits until the app is told of one more wake.
+        async fn told(&mut self) {
+            let next = tokio::time::timeout(Duration::from_secs(10), self.wakes.recv());
+            next.await.expect("the wake is told").unwrap();
         }
     }
 
@@ -102,21 +114,12 @@ mod tests {
         let bus = TestBus::start();
         let system = TestSystem::serve(bus.connect().await.unwrap());
         let system = system.await.unwrap();
-        let (sender, mut wakes) = unbounded_channel();
+        let (sender, wakes) = unbounded_channel();
         let woke = move || {
             let _ = sender.send(());
         };
-        let task = tokio::spawn(watch(bus.connect().await.unwrap(), woke));
-        // The app has subscribed to the signals once it hears a wake. It
-        // never hears one sent before that, so another is sent.
-        let heard = async |wakes: &mut UnboundedReceiver<()>| {
-            system.wake().await.unwrap();
-            wakes.recv().await;
-        };
-        while tokio::time::timeout(Duration::from_secs(1), heard(&mut wakes))
-            .await
-            .is_err()
-        {}
+        let signals = subscribe(&bus.connect().await.unwrap()).await;
+        let task = tokio::spawn(signals.watch(woke));
         Watching {
             system,
             wakes,
@@ -125,11 +128,19 @@ mod tests {
         }
     }
 
+    // A signal that is not told is followed by one that is, from the same
+    // service: the app hears each service's signals in the order they
+    // were sent, so the first wake it is told of comes after the signal
+    // before it was heard. It does not hear one service's signals in
+    // order with the other's.
+
     #[tokio::test]
     async fn waking_from_sleep_is_told_and_going_to_sleep_is_not() {
         let mut watching = watching().await;
         watching.system.sleep().await.unwrap();
-        assert_eq!(watching.wakes_after_one_more().await, 0);
+        watching.system.wake().await.unwrap();
+        watching.told().await;
+        assert_eq!(watching.wakes.len(), 0);
     }
 
     #[tokio::test]
@@ -137,14 +148,17 @@ mod tests {
         let mut watching = watching().await;
         watching.system.network(CONNECTED_GLOBAL).await.unwrap();
         watching.system.network(CONNECTED_SITE).await.unwrap();
-        assert_eq!(watching.wakes_after_one_more().await, 2);
+        watching.told().await;
+        watching.told().await;
     }
 
     #[tokio::test]
     async fn a_network_that_disconnects_is_not_told() {
         let mut watching = watching().await;
         watching.system.network(DISCONNECTED).await.unwrap();
-        assert_eq!(watching.wakes_after_one_more().await, 0);
+        watching.system.network(CONNECTED_GLOBAL).await.unwrap();
+        watching.told().await;
+        assert_eq!(watching.wakes.len(), 0);
     }
 
     #[tokio::test]

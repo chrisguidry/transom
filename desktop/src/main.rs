@@ -113,7 +113,7 @@ fn main() -> glib::ExitCode {
                     let woke = move || {
                         let _ = woke.send(Command::Woke);
                     };
-                    sync::wake::watch(system, woke).await;
+                    sync::wake::subscribe(&system).await.watch(woke).await;
                 }
             });
             *shell.borrow_mut() = Some(window::build(
