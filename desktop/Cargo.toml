@@ -51,7 +51,7 @@ jiff = { version = "1.0.1", features = ["serde"] }
 pulldown-cmark = { version = "0.13.6", default-features = false }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json", "stream"] }
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std"] }
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.154"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "fs", "process"] }
 tracing = "0.1.44"
