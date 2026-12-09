@@ -41,10 +41,35 @@ jobs:
       # The desktop app links GTK and libadwaita, and its tests and
       # test-desktop's each start a message bus of their own with
       # dbus-daemon.
-      - name: Install GTK, libadwaita, and dbus-daemon
+      #
+      # Ubuntu's mirror sometimes slows to 50 kB/s, and these 39 MB of
+      # packages then take ten minutes, so they come from a cache. Its key
+      # is a hash of every package's version and checksum, and apt checks
+      # each cached file against Ubuntu's signed index. Only main saves.
+      - name: Find the packages to install
+        id: packages
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends libgtk-4-dev libadwaita-1-dev dbus-daemon
+          apt-get install --yes --no-install-recommends --print-uris libgtk-4-dev libadwaita-1-dev dbus-daemon > "$RUNNER_TEMP/packages"
+          echo "key=debs-$(sha256sum "$RUNNER_TEMP/packages" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: Restore the packages
+        id: debs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/debs/*.deb
+          key: ${{ steps.packages.outputs.key }}
+      - name: Install GTK, libadwaita, and dbus-daemon
+        run: |
+          mkdir -p ~/debs/partial
+          sudo apt-get install --yes --no-install-recommends \
+            -o Dir::Cache::Archives="$HOME/debs" -o APT::Keep-Downloaded-Packages=true \
+            libgtk-4-dev libadwaita-1-dev dbus-daemon
+      - name: Save the packages
+        if: steps.debs.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/debs/*.deb
+          key: ${{ steps.packages.outputs.key }}
       - name: Install the pinned toolchain
         run: rustup toolchain install
       # The registry and the compiled dependencies, keyed on Cargo.lock
