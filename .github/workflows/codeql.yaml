@@ -3,27 +3,20 @@ name: CodeQL
 # CodeQL's security queries over the Rust workspace, the web UI's
 # JavaScript, the Android app's Kotlin, and these workflows. The Kotlin
 # has to be compiled while CodeQL watches, which the default setup does
-# not do, so the repository uses this advanced setup in its place. The
-# plans and other prose do not start it, and a weekly run picks up new
-# queries for code that has not changed.
+# not do, so the repository uses this advanced setup in its place. ci.yaml
+# calls this workflow for every change but one to the plans and other
+# prose, and once a week, for new queries over code that has not changed.
+# main's required check counts it, so no change lands that CodeQL cannot
+# read, such as a Kotlin release newer than CodeQL knows.
 
-on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - plans/**
-      - "**/*.md"
-  pull_request:
-    paths-ignore:
-      - plans/**
-      - "**/*.md"
-  schedule:
-    - cron: "17 9 * * 1"
+on: workflow_call
 
 permissions: {}
 
+# A called workflow's github.workflow is its caller's name, which every
+# area shares, so the group names this workflow itself.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: codeql-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
