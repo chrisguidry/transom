@@ -15,6 +15,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # CodeQL alone, for its new queries over code that has not changed.
+  schedule:
+    - cron: "17 9 * * 1"
   # For a push to main whose run GitHub never started. It releases all
   # four, as that push would have, and deploys the site for the release's
   # apt repository, but not Terraform.
@@ -38,6 +41,7 @@ jobs:
       gateway: ${{ steps.areas.outputs.gateway }}
       site: ${{ steps.areas.outputs.site }}
       terraform: ${{ steps.areas.outputs.terraform }}
+      codeql: ${{ steps.areas.outputs.codeql }}
       # Whether this run releases, and the tag every part of the release
       # carries: the run's time and the commit, which sort in build order,
       # so Flux, Obtainium, and apt can each follow the newest.
@@ -75,6 +79,10 @@ jobs:
               ;;
             workflow_dispatch)
               base=
+              ;;
+            # A scheduled run changes nothing, so it touches no area.
+            schedule)
+              base=HEAD
               ;;
             push)
               if [[ "$BEFORE" =~ ^0+$ ]] || ! git fetch --quiet --depth=1 origin "$BEFORE"; then
@@ -128,6 +136,10 @@ jobs:
           area site \
             'site/public/**' 'desktop/apt/**' \
             .github/workflows/site.yaml
+
+          # CodeQL reads every language here, the workflows' included.
+          area codeql '**' ':!plans/**' ':!**/*.md'
+          if [ "$EVENT" = schedule ]; then touched[codeql]=true; fi
 
           if [ "$NO_OIDC" = true ]; then
             touched[terraform]=false
@@ -262,6 +274,17 @@ jobs:
       LINODE_TOKEN: ${{ secrets.LINODE_TOKEN }}
       PAGES_APP_PRIVATE_KEY: ${{ secrets.PAGES_APP_PRIVATE_KEY }}
 
+  # A release does not wait for CodeQL, which has already passed on the
+  # pull request, if there was one.
+  codeql:
+    name: CodeQL
+    needs: [changes]
+    if: needs.changes.outputs.codeql == 'true'
+    uses: $/.github/workflows/codeql.yaml
+    permissions:
+      contents: read
+      security-events: write
+
   # The release itself: the Android app and the desktop app, which their
   # workflows built, signed, and attested, as one GitHub release under
   # the tag the images carry. It runs only when every shipped area's
@@ -343,7 +366,7 @@ jobs:
   all-checks-passed:
     name: All checks passed
     if: ${{ always() }}
-    needs: [changes, files, rust, android, desktop, gateway, site, terraform, release]
+    needs: [changes, files, rust, android, desktop, gateway, site, terraform, codeql, release]
     runs-on: ubuntu-latest
     timeout-minutes: 1
     steps:
