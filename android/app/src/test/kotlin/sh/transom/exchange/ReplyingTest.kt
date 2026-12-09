@@ -9,14 +9,18 @@ import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.android.controller.ActivityController
 import sh.transom.LaunchedApp
+import sh.transom.MainActivity
 import sh.transom.awaitOnline
+import sh.transom.signin.awaitHeading
 import sh.transom.signin.awaitMain
 import sh.transom.signin.awaitText
 import sh.transom.testserver.TestServer
@@ -24,6 +28,7 @@ import sh.transom.testserver.accept
 import sh.transom.testserver.call
 import sh.transom.testserver.field
 import sh.transom.testserver.send
+import sh.transom.theme.typed
 
 /** @bob answers @alice's question from its screen, through the outbox, on a real server. */
 @RunWith(RobolectricTestRunner::class)
@@ -34,6 +39,7 @@ class ReplyingTest {
 
     private lateinit var alice: String
     private lateinit var bob: String
+    private lateinit var activity: ActivityController<MainActivity>
 
     @Before
     fun people() {
@@ -43,7 +49,7 @@ class ReplyingTest {
 
     /** Bob opens [summary] from his inbox. */
     private fun open(summary: String) {
-        launched.signedIn(server, "bob")
+        activity = launched.signedIn(server, "bob")
         compose.awaitText(summary)
         compose.onNodeWithText(summary).performClick()
         compose.awaitMain {
@@ -138,6 +144,26 @@ class ReplyingTest {
         asked()
         compose.onNode(hasContentDescription("Add a note, if you like")).performTextInput("  ")
         compose.onNode(hasText("Reply") and hasClickAction()).assertIsNotEnabled()
+    }
+
+    @Test
+    fun aReplyKeepsItsLineBreaks() {
+        val id = asked()
+        compose
+            .onNode(hasContentDescription("Add a note, if you like"))
+            .performTextInput("After lunch\n\nor tomorrow")
+        choose("Hold")
+        compose.awaitOnline { replied(id, "text") == "After lunch\n\nor tomorrow" }
+    }
+
+    @Test
+    fun turningThePhoneKeepsWhatIsTyped() {
+        asked()
+        val note = compose.onNode(hasContentDescription("Add a note, if you like"))
+        note.performTextInput("after lunch")
+        activity.recreate()
+        compose.awaitHeading("Deploy?")
+        assertEquals("after lunch", note.typed())
     }
 
     @Test

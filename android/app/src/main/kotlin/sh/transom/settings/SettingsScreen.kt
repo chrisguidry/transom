@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -15,7 +17,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -132,18 +133,18 @@ private fun Section(label: Int, content: @Composable () -> Unit) {
  */
 @Composable
 private fun Rename(account: Account, onRenamed: (String) -> Unit) {
-    var typed by rememberSaveable { mutableStateOf("") }
+    val typed = rememberTextFieldState()
     var asked by remember { mutableStateOf<Asked<String>?>(null) }
     val scope = rememberCoroutineScope()
     val label = stringResource(R.string.settings_rename)
     val rename = {
-        val name = typed.trim().removePrefix("@")
+        val name = typed.text.toString().trim().removePrefix("@")
         if (name.isNotEmpty()) {
             scope.launch {
                 val answer = ask { account.client.rename(account.name, name) }
                 asked = answer
                 (answer as? Asked.Answered)?.let {
-                    typed = ""
+                    typed.clearText()
                     onRenamed(it.value)
                 }
             }
@@ -156,7 +157,6 @@ private fun Rename(account: Account, onRenamed: (String) -> Unit) {
     ) {
         LineField(
             typed,
-            { typed = it },
             label,
             stringResource(R.string.settings_new_name),
             onGo = rename,

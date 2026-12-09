@@ -15,7 +15,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.android.controller.ActivityController
 import sh.transom.LaunchedApp
+import sh.transom.MainActivity
 import sh.transom.settings.press
 import sh.transom.signin.awaitHeading
 import sh.transom.signin.awaitMain
@@ -24,6 +26,8 @@ import sh.transom.testserver.TestServer
 import sh.transom.testserver.call
 import sh.transom.testserver.group
 import sh.transom.testserver.send
+import sh.transom.theme.paste
+import sh.transom.theme.typed
 
 /** @bob opens the members of @team, which @alice made, from a question sent to the group. */
 @RunWith(RobolectricTestRunner::class)
@@ -34,6 +38,7 @@ class MembersTest {
 
     private lateinit var alice: String
     private lateinit var bob: String
+    private lateinit var activity: ActivityController<MainActivity>
 
     @Before
     fun openTheMembers() {
@@ -41,7 +46,7 @@ class MembersTest {
         bob = server.tokenFor("bob")
         server.group("team", alice, "bob" to bob)
         server.send(alice, "team", """{"summary": "Deploy?", "choices": ["Deploy"]}""")
-        launched.signedIn(server, "bob")
+        activity = launched.signedIn(server, "bob")
         compose.awaitText("Deploy?")
         compose.onNodeWithText("Deploy?").performClick()
         compose.awaitHeading("Deploy?")
@@ -92,6 +97,36 @@ class MembersTest {
     fun invitingNoOneSaysWhy() {
         invite("nobody")
         compose.awaitText("No one is named nobody.")
+    }
+
+    @Test
+    fun aPastedLineBreakIsSentWithTheName() {
+        compose.onNodeWithContentDescription("Invite").paste("car\nol\n")
+        compose.press("Invite")
+        compose.awaitText(""""car\nol" is not a valid name""", substring = true)
+    }
+
+    @Test
+    fun anInvitationClearsTheField() {
+        server.tokenFor("carol")
+        invite("carol")
+        compose.awaitText("Invited @carol. They join when they accept.")
+        assertEquals("", compose.onNodeWithContentDescription("Invite").typed())
+    }
+
+    @Test
+    fun aRefusedInvitationStaysInTheField() {
+        invite("nobody")
+        compose.awaitText("No one is named nobody.")
+        assertEquals("nobody", compose.onNodeWithContentDescription("Invite").typed())
+    }
+
+    @Test
+    fun turningThePhoneKeepsWhatIsTyped() {
+        compose.onNodeWithContentDescription("Invite").performTextInput("carol")
+        activity.recreate()
+        compose.awaitHeading("@team")
+        assertEquals("carol", compose.onNodeWithContentDescription("Invite").typed())
     }
 
     @Test

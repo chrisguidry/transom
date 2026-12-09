@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -102,7 +103,7 @@ private fun Block(block: Block, picture: @Composable (Block.Picture) -> Unit) {
 private fun Heading(heading: Block.Heading) {
     val second = heading.level == 2
     Text(
-        text = if (second) heading.text.toUpperCase() else heading.text,
+        text = if (second) heading.text.toUpperCase(LocalLocale.current) else heading.text,
         modifier = Modifier.semantics { heading() },
         color =
             if (second) MaterialTheme.colorScheme.onSurfaceVariant

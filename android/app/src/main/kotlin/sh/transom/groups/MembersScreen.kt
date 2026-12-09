@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -15,7 +17,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,16 +54,16 @@ fun MembersScreen(
     LaunchedEffect(group, listings) { listed = ask { client.members(group) } }
     var asked by remember { mutableStateOf<Asked<*>?>(null) }
     var invited by remember { mutableStateOf<Invitation?>(null) }
-    var typed by rememberSaveable { mutableStateOf("") }
+    val typed = rememberTextFieldState()
     val scope = rememberCoroutineScope()
     val invite = {
-        val name = typed.trim().removePrefix("@")
+        val name = typed.text.toString().trim().removePrefix("@")
         if (name.isNotEmpty()) {
             scope.launch {
                 val answer = ask { client.invite(group, name) }
                 asked = answer
                 invited = (answer as? Asked.Answered)?.let { Invitation(name, it.value) }
-                if (answer is Asked.Answered) typed = ""
+                if (answer is Asked.Answered) typed.clearText()
             }
         }
     }
@@ -107,7 +108,6 @@ fun MembersScreen(
             Text(label)
             LineField(
                 typed,
-                { typed = it },
                 label,
                 stringResource(R.string.members_invitee),
                 onGo = invite,
