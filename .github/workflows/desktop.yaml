@@ -27,8 +27,9 @@ concurrency:
 
 env:
   # What the app links: GTK 4 and libadwaita, at the versions of the
-  # Ubuntu release the runner is.
-  BUILD_PACKAGES: libgtk-4-dev libadwaita-1-dev
+  # Ubuntu release the runner is. desktop-file-utils is for Package's
+  # check, and Release installs it too so that both use one cache.
+  BUILD_PACKAGES: libgtk-4-dev libadwaita-1-dev desktop-file-utils
   CARGO_DEB: cargo-deb@3.8.0
 
 jobs:
@@ -44,17 +45,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # What the app links, and desktop-file-validate for the check below.
-      #
       # Ubuntu's mirror sometimes slows to 50 kB/s, and these 39 MB of
-      # packages then take ten minutes, so they come from a cache. Its key
-      # is a hash of every package's version and checksum, and apt checks
-      # each cached file against Ubuntu's signed index. Only main saves.
+      # packages then take ten minutes, so they come from a cache. apt
+      # checks only the size of a package it finds there, so each one is
+      # checked against the SHA-256 in Ubuntu's signed index before any is
+      # installed. Only main saves.
       - name: Find the packages to install
         id: packages
         run: |
           sudo apt-get update
-          apt-get install --yes --no-install-recommends --print-uris $BUILD_PACKAGES desktop-file-utils > "$RUNNER_TEMP/packages"
+          apt-get install --yes --no-install-recommends --print-uris \
+            -o Acquire::ForceHash=SHA256 $BUILD_PACKAGES \
+            | sed -n "s/^'[^']*' \([^ ]*\) [0-9]* SHA256:\([0-9a-f]*\)$/\2  \1/p" > "$RUNNER_TEMP/packages"
+          test -s "$RUNNER_TEMP/packages"
           echo "key=debs-$(sha256sum "$RUNNER_TEMP/packages" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - name: Restore the packages
         id: debs
@@ -65,9 +68,14 @@ jobs:
       - name: Install GTK, libadwaita, and desktop-file-utils
         run: |
           mkdir -p ~/debs/partial
-          sudo apt-get install --yes --no-install-recommends \
-            -o Dir::Cache::Archives="$HOME/debs" -o APT::Keep-Downloaded-Packages=true \
-            $BUILD_PACKAGES desktop-file-utils
+          apt_install() {
+            sudo apt-get install --yes --no-install-recommends \
+              -o Dir::Cache::Archives="$HOME/debs" -o APT::Keep-Downloaded-Packages=true \
+              "$@" $BUILD_PACKAGES
+          }
+          apt_install --download-only
+          (cd ~/debs && sha256sum --check --quiet --strict "$RUNNER_TEMP/packages")
+          apt_install
       - name: Save the packages
         if: steps.debs.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -124,10 +132,33 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install GTK and libadwaita
+      # The packages that Package saved, checked the same way.
+      - name: Find the packages to install
+        id: packages
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends $BUILD_PACKAGES
+          apt-get install --yes --no-install-recommends --print-uris \
+            -o Acquire::ForceHash=SHA256 $BUILD_PACKAGES \
+            | sed -n "s/^'[^']*' \([^ ]*\) [0-9]* SHA256:\([0-9a-f]*\)$/\2  \1/p" > "$RUNNER_TEMP/packages"
+          test -s "$RUNNER_TEMP/packages"
+          echo "key=debs-$(sha256sum "$RUNNER_TEMP/packages" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: Restore the packages
+        id: debs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/debs/*.deb
+          key: ${{ steps.packages.outputs.key }}
+      - name: Install GTK, libadwaita, and desktop-file-utils
+        run: |
+          mkdir -p ~/debs/partial
+          apt_install() {
+            sudo apt-get install --yes --no-install-recommends \
+              -o Dir::Cache::Archives="$HOME/debs" -o APT::Keep-Downloaded-Packages=true \
+              "$@" $BUILD_PACKAGES
+          }
+          apt_install --download-only
+          (cd ~/debs && sha256sum --check --quiet --strict "$RUNNER_TEMP/packages")
+          apt_install
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
@@ -142,8 +173,9 @@ jobs:
             | jq -r '.packages[] | select(.name == "transom-desktop") | .version')
           echo "DEB_VERSION=$crate+${TAG/-/.}" >> "$GITHUB_ENV"
           echo "DEB=transom-desktop_${TAG}_amd64.deb" >> "$GITHUB_ENV"
-      # Built from this checkout alone, with no cache, so nothing
-      # restored from one goes into a released package.
+      # Built from this checkout, with no compiled output from a cache.
+      # The only files restored from one are Ubuntu's packages, whose
+      # checksums are checked above.
       - name: Build the package
         run: |
           mkdir "$RUNNER_TEMP/dist"
