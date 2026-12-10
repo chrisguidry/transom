@@ -165,9 +165,9 @@ jobs:
 
   # A release that passes both jobs above builds the signed APK, which
   # ci.yaml publishes in the GitHub release that Obtainium follows. The
-  # APK is built from a fresh checkout with no Gradle cache, so nothing a
-  # cache holds reaches it. Only main may deploy to the release
-  # environment, which holds the signing key.
+  # APK is built from a fresh checkout with no compiled output from a
+  # cache, only dependencies whose checksums Gradle checks. Only main may
+  # deploy to the release environment, which holds the signing key.
   release:
     name: Release
     if: inputs.release
@@ -201,11 +201,28 @@ jobs:
           java-version: "21"
       # The version name is the release's tag, which begins with its time.
       # The version code is that time in whole minutes since the Unix
-      # epoch, so each release's is higher than the one before.
+      # epoch, so each release's is higher than the one before. The month
+      # is for the cache below.
       - name: Choose the version code
         run: |
+          echo "MONTH=${TAG:0:6}" >> "$GITHUB_ENV"
           time="${TAG:0:4}-${TAG:4:2}-${TAG:6:2} ${TAG:8:2}:${TAG:10:2}:${TAG:12:2}"
           echo "VERSION_CODE=$(($(date -u -d "$time" +%s) / 60))" >> "$GITHUB_ENV"
+      # Gradle's downloads and its index of them, so a release asks Maven
+      # Central, which answers some runners with a 429, only for what
+      # changed. Gradle checks each file it uses, restored or downloaded,
+      # against gradle/verification-metadata.xml, and fails the build on a
+      # mismatch. setup-gradle would also restore compiled output, which
+      # nothing checks. Each month starts an empty cache, so the versions
+      # no longer used do not pile up.
+      - name: Restore the dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2/files-2.1
+            ~/.gradle/caches/modules-2/metadata-*
+          key: release-dependencies-${{ env.MONTH }}-${{ hashFiles('android/gradle/libs.versions.toml', 'android/gradle/verification-metadata.xml') }}
+          restore-keys: release-dependencies-${{ env.MONTH }}-
       # apksigner, which reads the certificate out of the signed APK.
       - name: Install the build tools
         run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "build-tools;$BUILD_TOOLS"'

@@ -43,14 +43,18 @@ jobs:
       # dbus-daemon.
       #
       # Ubuntu's mirror sometimes slows to 50 kB/s, and these 39 MB of
-      # packages then take ten minutes, so they come from a cache. Its key
-      # is a hash of every package's version and checksum, and apt checks
-      # each cached file against Ubuntu's signed index. Only main saves.
+      # packages then take ten minutes, so they come from a cache. apt
+      # checks only the size of a package it finds there, so each one is
+      # checked against the SHA-256 in Ubuntu's signed index before any is
+      # installed. Only main saves.
       - name: Find the packages to install
         id: packages
         run: |
           sudo apt-get update
-          apt-get install --yes --no-install-recommends --print-uris libgtk-4-dev libadwaita-1-dev dbus-daemon > "$RUNNER_TEMP/packages"
+          apt-get install --yes --no-install-recommends --print-uris \
+            -o Acquire::ForceHash=SHA256 libgtk-4-dev libadwaita-1-dev dbus-daemon \
+            | sed -n "s/^'[^']*' \([^ ]*\) [0-9]* SHA256:\([0-9a-f]*\)$/\2  \1/p" > "$RUNNER_TEMP/packages"
+          test -s "$RUNNER_TEMP/packages"
           echo "key=debs-$(sha256sum "$RUNNER_TEMP/packages" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - name: Restore the packages
         id: debs
@@ -61,9 +65,14 @@ jobs:
       - name: Install GTK, libadwaita, and dbus-daemon
         run: |
           mkdir -p ~/debs/partial
-          sudo apt-get install --yes --no-install-recommends \
-            -o Dir::Cache::Archives="$HOME/debs" -o APT::Keep-Downloaded-Packages=true \
-            libgtk-4-dev libadwaita-1-dev dbus-daemon
+          apt_install() {
+            sudo apt-get install --yes --no-install-recommends \
+              -o Dir::Cache::Archives="$HOME/debs" -o APT::Keep-Downloaded-Packages=true \
+              "$@" libgtk-4-dev libadwaita-1-dev dbus-daemon
+          }
+          apt_install --download-only
+          (cd ~/debs && sha256sum --check --quiet --strict "$RUNNER_TEMP/packages")
+          apt_install
       - name: Save the packages
         if: steps.debs.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
