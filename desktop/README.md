@@ -1,8 +1,7 @@
 # The Linux desktop app
 
-The inbox in a window, questions answered from the desktop's
-notifications, and an icon in the tray. [Plan 20](../plans/20-desktop-app.md)
-is its design.
+Open the inbox from the tray icon and answer questions directly from
+desktop notifications. The design is in [Plan 20](../plans/20-desktop-app.md).
 
 ## Installing it
 

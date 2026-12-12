@@ -40,32 +40,30 @@ app needs the development files of [GTK](https://www.gtk.org/) 4 and
 
 ## Conventions
 
-- **Real dependencies in tests.** The tests run against a real
-  [Redis](https://redis.io/) that they start with
-  [Docker](https://www.docker.com/), so a machine needs only a Docker
-  daemon that the `docker` command reaches. Each test process starts
+- The tests start [Redis](https://redis.io/) with
+  [Docker](https://www.docker.com/). The `docker` command must be able
+  to reach the daemon. Each test process starts
   one container from the image that `test-redis/src/lib.rs` pins, on a
   port that Docker chooses. Its tests share that Redis, each under its
   own key prefix. The container is removed when the process exits,
   however it exits, so any number of checkouts and worktrees can run
   the tests at once. Set `TRANSOM_TEST_REDIS_URL` to use your own
   Redis.
-- **The Android tests use the same Redis.** The Android app's tests
-  and `android/end-to-end.sh` get their Redis from the `test-redis`
-  binary, which keeps that Redis until its standard input closes.
-- **Every line is covered.** The coverage gate fails below 100% line
-  coverage, except the desktop app's GTK code. `.pre-commit-config.yaml`
+- The Android app's tests and `android/end-to-end.sh` use the
+  `test-redis` binary. It keeps Redis running until its standard
+  input closes.
+- The coverage gate requires 100% line coverage outside the desktop
+  app's GTK code. `.pre-commit-config.yaml`
   and `.github/workflows/rust.yaml` name the same excluded files, so
   change both together.
-- **No file over 500 lines.** [`loq`](https://github.com/jakekaplan/loq)
-  enforces it.
-- **The clients keep parity.** A screen that the web UI, the Android
-  app, and the desktop app should all have lands in all three in the
-  same commit. The Android and desktop palette tests read
+- [`loq`](https://github.com/jakekaplan/loq) enforces a 500-line limit.
+- When a screen belongs in the web UI, Android app, and desktop app,
+  change it in all three in the same commit. The Android and desktop
+  palette tests read
   `server/src/web/static/transom.css`, so change the apps' colors in
   the same commit as the stylesheet.
-- **Sessions.** The apps follow the contract for a session that has
-  ended, which [plan 27](plans/completed/27-sessions.md) records.
+- Follow [plan 27](plans/completed/27-sessions.md) for how the apps
+  handle an ended session.
 
 ## How work lands
 
