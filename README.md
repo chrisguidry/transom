@@ -38,9 +38,9 @@ Both of these are optional:
 - [wicket](https://tangled.org/guid.foo/wicket) receives transom's
   signed webhooks and verifies them, so an answer can wake the agent
   that asked.
-- [simmer](https://tangled.org/guid.foo/simmer) runs Claude Code
-  sessions in the background. A session asks you a question through
-  transom, and your answer wakes it through wicket.
+- [simmer](https://tangled.org/guid.foo/simmer) runs agent sessions, in
+  Claude Code or pi, in the background. A session asks you a question
+  through transom, and your answer wakes it through wicket.
 
 ## Install
 
