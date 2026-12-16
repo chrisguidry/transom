@@ -4,10 +4,11 @@ name: CodeQL
 # JavaScript, the Android app's Kotlin, and these workflows. The Kotlin
 # has to be compiled while CodeQL watches, which the default setup does
 # not do, so the repository uses this advanced setup in its place. ci.yaml
-# calls this workflow for every change but one to the plans and other
-# prose, and once a week, for new queries over code that has not changed.
-# main's required check counts it, so no change lands that CodeQL cannot
-# read, such as a Kotlin release newer than CodeQL knows.
+# calls this workflow for every push to main but one to the plans and
+# other prose, and once a week, for new queries over code that has not
+# changed. It does not run on a pull request, so a change that CodeQL
+# cannot read, such as a Kotlin release newer than CodeQL knows, fails
+# this workflow on main after it lands, and blocks no merge.
 
 on: workflow_call
 

@@ -18,11 +18,16 @@ on:
 
 permissions: {}
 
-# A called workflow's github.workflow is its caller's name, which every
-# area shares, so the group names this workflow itself.
+# A newer push to a pull request cancels the run it replaces. A run on
+# main is never cancelled, because its Publish may already have pushed
+# the server's image: cancelled then, it leaves an image, perhaps with no
+# attestation, under a tag that no GitHub release names. A newer push to
+# main replaces only a run that is still waiting. A called workflow's
+# github.workflow is its caller's name, which every area shares, so the
+# group names this workflow itself.
 concurrency:
   group: rust-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   rust:
@@ -32,6 +37,12 @@ jobs:
     runs-on: ubuntu-26.04
     permissions:
       contents: read
+    # Line tables are all the debug information that a backtrace needs.
+    # Full debug information would make the dependencies that rust-cache
+    # saves larger, and a larger cache is evicted sooner from the
+    # repository's 10 GB.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     # The tests start their own Redis with test-redis, in Docker, which
     # the runner has, so CI tests the same way as a developer's machine.
     steps:

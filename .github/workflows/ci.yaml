@@ -138,8 +138,15 @@ jobs:
             .github/workflows/site.yaml
 
           # CodeQL reads every language here, the workflows' included.
+          # It runs on main and on the schedule, and never on a pull
+          # request: its Rust analysis is the slowest job in a pull
+          # request's run, and the required check would wait for it. A
+          # finding appears after the merge instead.
           area codeql '**' ':!plans/**' ':!**/*.md'
-          if [ "$EVENT" = schedule ]; then touched[codeql]=true; fi
+          case "$EVENT" in
+            schedule) touched[codeql]=true ;;
+            pull_request) touched[codeql]=false ;;
+          esac
 
           if [ "$NO_OIDC" = true ]; then
             touched[terraform]=false
@@ -274,8 +281,8 @@ jobs:
       LINODE_TOKEN: ${{ secrets.LINODE_TOKEN }}
       PAGES_APP_PRIVATE_KEY: ${{ secrets.PAGES_APP_PRIVATE_KEY }}
 
-  # A release does not wait for CodeQL, which has already passed on the
-  # pull request, if there was one.
+  # A release does not wait for CodeQL. A pull request runs no CodeQL,
+  # so its findings on a change appear only once the change is on main.
   codeql:
     name: CodeQL
     needs: [changes]

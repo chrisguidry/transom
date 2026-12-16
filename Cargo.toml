@@ -14,8 +14,13 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 pedantic = { level = "deny", priority = -1 }
 
+# The server's image, the gateway's, and the desktop app's package build
+# with this profile. Thin LTO over several codegen units optimizes the
+# last crate on every core. Fat LTO with one unit makes a smaller binary,
+# but optimizes that crate on one core, which holds up every image build
+# by minutes.
 [profile.release]
-codegen-units = 1
-lto = "fat"
+codegen-units = 16
+lto = "thin"
 panic = "abort"
 strip = true
