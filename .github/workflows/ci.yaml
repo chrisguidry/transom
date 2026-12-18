@@ -275,6 +275,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      pull-requests: write
     secrets:
       TERRAFORM_STATE_ACCESS_KEY_ID: ${{ secrets.TERRAFORM_STATE_ACCESS_KEY_ID }}
       TERRAFORM_STATE_SECRET_ACCESS_KEY: ${{ secrets.TERRAFORM_STATE_SECRET_ACCESS_KEY }}

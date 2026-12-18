@@ -40,6 +40,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      # Each plan's comment on the pull request.
+      pull-requests: write
     concurrency:
       group: terraform-plan-${{ github.ref }}
       cancel-in-progress: true
@@ -63,7 +65,17 @@ jobs:
         working-directory: gateway
         run: |
           terraform init
-          terraform plan -lock-timeout=10m
+          terraform plan -lock-timeout=10m -out=tfplan
+      # One comment per directory on the pull request, updated by each
+      # run, so a plan is read there rather than in this log. Each also
+      # goes to the run's summary.
+      - name: Comment the gateway/ plan on the pull request
+        uses: borchero/terraform-plan-comment@f585438eda2fa77c6f275994b92aeccd86ef3542 # v3.2.0
+        with:
+          token: ${{ github.token }}
+          working-directory: gateway
+          planfile: tfplan
+          header: "📝 Terraform plan: gateway/"
       # site/ manages the repository's Pages settings, which need the
       # Administration permission that no workflow token can carry. The
       # transom-pages GitHub App has it on this repository alone, and
@@ -80,7 +92,14 @@ jobs:
           GITHUB_TOKEN: ${{ steps.pages-token.outputs.token }}
         run: |
           terraform init
-          terraform plan -lock-timeout=10m
+          terraform plan -lock-timeout=10m -out=tfplan
+      - name: Comment the site/ plan on the pull request
+        uses: borchero/terraform-plan-comment@f585438eda2fa77c6f275994b92aeccd86ef3542 # v3.2.0
+        with:
+          token: ${{ github.token }}
+          working-directory: site
+          planfile: tfplan
+          header: "📝 Terraform plan: site/"
 
   apply:
     name: Apply

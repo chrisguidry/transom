@@ -10,19 +10,20 @@ data "linode_domain" "transom_sh" {
   domain = "transom.sh"
 }
 
-data "google_site_verification_token" "transom_sh" {
-  type                = "INET_DOMAIN"
-  identifier          = "transom.sh"
-  verification_method = "DNS_TXT"
-
-  depends_on = [google_project_service.transom]
+# The token that terraform-apply got from Site Verification, which proved
+# ownership. Google gives each caller a token of its own, so a data source
+# here would hand a pull request's plan, running as terraform-plan, a
+# different one, and that plan would rewrite the record. A token that is
+# in the record keeps working, so the text stays fixed.
+locals {
+  site_verification_token = "google-site-verification=gJB_1dzfYLSF3HpbW0HG1pyTnbH-VZjZwwTAVieC0yc"
 }
 
 resource "linode_domain_record" "google_site_verification" {
   domain_id   = data.linode_domain.transom_sh.id
   name        = ""
   record_type = "TXT"
-  target      = data.google_site_verification_token.transom_sh.token
+  target      = local.site_verification_token
   ttl_sec     = 300
 }
 
