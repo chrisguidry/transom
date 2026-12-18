@@ -42,6 +42,10 @@ jobs:
       id-token: write
       # Each plan's comment on the pull request.
       pull-requests: write
+    # A newer push cancels this job, so its plans take no lock on the
+    # state: a plan cancelled while it held the lock would leave the lock
+    # behind for every later run. A plan never writes the state, and only
+    # the apply locks.
     concurrency:
       group: terraform-plan-${{ github.ref }}
       cancel-in-progress: true
@@ -65,7 +69,7 @@ jobs:
         working-directory: gateway
         run: |
           terraform init
-          terraform plan -lock-timeout=10m -out=tfplan
+          terraform plan -lock=false -out=tfplan
       # One comment per directory on the pull request, updated by each
       # run, so a plan is read there rather than in this log. Each also
       # goes to the run's summary.
@@ -92,7 +96,7 @@ jobs:
           GITHUB_TOKEN: ${{ steps.pages-token.outputs.token }}
         run: |
           terraform init
-          terraform plan -lock-timeout=10m -out=tfplan
+          terraform plan -lock=false -out=tfplan
       - name: Comment the site/ plan on the pull request
         uses: borchero/terraform-plan-comment@f585438eda2fa77c6f275994b92aeccd86ef3542 # v3.2.0
         with:
