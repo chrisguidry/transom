@@ -90,7 +90,7 @@ jobs:
         with:
           key: desktop
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: ${{ env.CARGO_DEB }}
       - name: Build the package
@@ -161,7 +161,7 @@ jobs:
           apt_install
       - name: Install the pinned toolchain
         run: rustup toolchain install
-      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: ${{ env.CARGO_DEB }}
       # The package's version is the crate's with the release's tag after
