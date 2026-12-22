@@ -10,7 +10,9 @@ compose-bom = "2026.12.00"
 espresso = "3.7.0"
 firebase-messaging = "26.0.3"
 junit = "4.13.2"
-kotlin = "2.5.0"
+# CodeQL's Kotlin extractor supports versions below 2.4.30, so hold this
+# until CodeQL can read 2.5.0.
+kotlin = "2.4.21"
 kotlinx-serialization = "1.13.0"
 kover = "0.9.11"
 ksp = "2.3.15"
