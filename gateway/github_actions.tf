@@ -1,12 +1,13 @@
 # How GitHub Actions reaches Google: a workflow trades its OIDC token
 # through Workload Identity Federation for a service account, so no key
-# leaves Google. A push to main may act as terraform-apply, which applies
-# this directory, or as gateway-deploy, which deploys the gateway. A
-# pull request may act only as terraform-plan, which reads.
+# leaves Google. A push to main, or a run started by hand on main, may
+# act as terraform-apply, which applies this directory, or as
+# gateway-deploy, which deploys the gateway. A pull request may act only
+# as terraform-plan, which reads.
 
 locals {
   pool_principals = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}"
-  pushes_to_main  = "${local.pool_principals}/attribute.ref/refs/heads/main"
+  runs_on_main    = "${local.pool_principals}/attribute.ref/refs/heads/main"
   pull_requests   = "${local.pool_principals}/attribute.event_name/pull_request"
 }
 
@@ -31,15 +32,18 @@ resource "google_iam_workload_identity_pool_provider" "github" {
     "attribute.event_name" = "assertion.event_name"
   }
 
-  # Only this repository, and only a push to main or a pull request. A
-  # pull request's ref is refs/pull/<number>/merge, so the bindings
-  # below that name refs/heads/main admit only a push to main. Events
-  # such as pull_request_target, whose ref is main though a pull request
-  # started them, are refused here.
+  # Only this repository, and only a push to main, a run started by hand
+  # on main, or a pull request. Starting a run by hand takes the same
+  # write access as pushing, and ci.yaml releases that way when GitHub
+  # started no run for a push. A pull request's ref is
+  # refs/pull/<number>/merge, so the bindings below that name
+  # refs/heads/main admit only the first two. Events such as
+  # pull_request_target, whose ref is main though a pull request started
+  # them, are refused here.
   attribute_condition = join(" && ", [
     "assertion.repository == '${var.github_repository}'",
     "assertion.repository_id == '${var.github_repository_id}'",
-    "((assertion.event_name == 'push' && assertion.ref == 'refs/heads/main') || assertion.event_name == 'pull_request')",
+    "((assertion.event_name in ['push', 'workflow_dispatch'] && assertion.ref == 'refs/heads/main') || assertion.event_name == 'pull_request')",
   ])
 
   oidc {
@@ -102,7 +106,7 @@ resource "google_service_account" "terraform_apply" {
 resource "google_service_account_iam_member" "main_acts_as_terraform_apply" {
   service_account_id = google_service_account.terraform_apply.name
   role               = "roles/iam.workloadIdentityUser"
-  member             = local.pushes_to_main
+  member             = local.runs_on_main
 }
 
 resource "google_project_iam_member" "terraform_apply" {
@@ -148,14 +152,14 @@ resource "google_billing_account_iam_member" "terraform_apply" {
   role = each.key
 }
 
-# gateway-deploy may change the gateway's service from a push to main,
-# and nothing else in the project. gateway.yaml acts as it to deploy each
+# gateway-deploy may change the gateway's service from a run on main, and
+# nothing else in the project. gateway.yaml acts as it to deploy each
 # build, so a deploy holds none of terraform-apply's roles.
 resource "google_service_account" "gateway_deploy" {
   project      = google_project.transom.project_id
   account_id   = "gateway-deploy"
   display_name = "transom gateway deploy"
-  description  = "Deploys each build of the gateway from a push to main"
+  description  = "Deploys each build of the gateway from a run on main"
 
   depends_on = [google_project_service.transom]
 }
@@ -163,7 +167,7 @@ resource "google_service_account" "gateway_deploy" {
 resource "google_service_account_iam_member" "main_acts_as_gateway_deploy" {
   service_account_id = google_service_account.gateway_deploy.name
   role               = "roles/iam.workloadIdentityUser"
-  member             = local.pushes_to_main
+  member             = local.runs_on_main
 }
 
 resource "google_cloud_run_v2_service_iam_member" "gateway_deploy" {
