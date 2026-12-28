@@ -15,7 +15,7 @@ junit = "4.13.2"
 kotlin = "2.4.21"
 kotlinx-serialization = "1.13.0"
 kover = "0.9.11"
-ksp = "2.3.15"
+ksp = "2.3.16"
 ktfmt = "0.64"
 ktfmt-gradle = "0.29.0"
 lifecycle = "2.11.0"
@@ -24,7 +24,7 @@ robolectric = "4.18.1"
 room = "2.8.5"
 uiautomator = "2.4.1"
 work = "2.12.0"
-zxing = "3.5.4"
+zxing = "3.6.0"
 
 [libraries]
 activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity-compose" }
@@ -60,7 +60,7 @@ ktfmt = { module = "com.facebook:ktfmt", version.ref = "ktfmt" }
 play-services-base = { module = "com.google.android.gms:play-services-base", version = "18.11.1" }
 # play-services-base asks for Fragment 1.1.0, whose activity results lint
 # rejects for the notification permission's request.
-fragment = { module = "androidx.fragment:fragment", version = "1.9.1" }
+fragment = { module = "androidx.fragment:fragment", version = "1.9.2" }
 okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
 okhttp-coroutines = { module = "com.squareup.okhttp3:okhttp-coroutines", version.ref = "okhttp" }
 okhttp-sse = { module = "com.squareup.okhttp3:okhttp-sse", version.ref = "okhttp" }
