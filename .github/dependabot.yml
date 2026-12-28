@@ -63,3 +63,9 @@ updates:
       # Robolectric runs only the framework jar its own release
       # names, so this moves when Robolectric does, by hand.
       - dependency-name: "org.robolectric:android-all-instrumented"
+      # CodeQL's Kotlin extractor reads versions below 2.4.30, and
+      # CodeQL does not run on a pull request, so a newer Kotlin
+      # would merge and then fail on main. Remove this when CodeQL
+      # supports 2.5.0.
+      - dependency-name: "org.jetbrains.kotlin.*"
+        versions: [">=2.4.30"]
