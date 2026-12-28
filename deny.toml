@@ -47,6 +47,11 @@ skip = [
     # gtk-rs-core crates build with system-deps 9. Both are build
     # dependencies only.
     { crate = "system-deps@7", reason = "libadwaita-sys has not moved to system-deps 9" },
+    # zbus builds on windows-sys 0.101, while tokio, rustix, and the
+    # gtk-rs-core crates are on 0.61. transom builds its Rust only for Linux,
+    # so it compiles neither.
+    { crate = "windows-sys@0.61", reason = "the ecosystem is partway through moving to windows-sys 0.101" },
+    { crate = "windows-link@0.2", reason = "windows-sys 0.61 builds on windows-link 0.2" },
 ]
 
 [sources]
