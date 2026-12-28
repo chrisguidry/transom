@@ -116,8 +116,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Commits the file to the pull request's branch as the transom-dependabot
-  # GitHub App. A push made with the workflow's own token starts the next
+  # Commits the file to the pull request's branch as the
+  # chrisguidry-dependabot GitHub App. A push made with the workflow's own token starts the next
   # pull_request runs only once a person approves them, and the checks of
   # a workflow_dispatch run do not count toward main's required check, so
   # CI on the new commit needs a push by the App. This job runs nothing
@@ -161,7 +161,7 @@ jobs:
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: token
         with:
-          # The transom-dependabot App's client ID, which is not a secret.
+          # The chrisguidry-dependabot App's client ID, which is not a secret.
           client-id: Iv23li4gRE1t76V9r7Qe
           private-key: ${{ secrets.DEPENDABOT_APP_PRIVATE_KEY }}
           permission-contents: write
