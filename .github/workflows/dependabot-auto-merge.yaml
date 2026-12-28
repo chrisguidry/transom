@@ -6,8 +6,8 @@ name: Dependabot auto-merge
 # open. A major update waits for a person, a security update included.
 #
 # GitHub merges as whoever turned auto-merge on, and starts no workflow for
-# a push that a workflow's own token made. So the transom-dependabot App
-# turns it on, and the merge runs CI on main, which releases the update and
+# a push that a workflow's own token made. So the chrisguidry-dependabot
+# App turns it on, and the merge runs CI on main, which releases the update and
 # saves the caches for its lockfile. An update to the workflows' actions
 # changes nothing that ships, and an App needs permission to write workflows
 # to merge one, so the workflow's own token turns that one on.
@@ -41,7 +41,7 @@ jobs:
         id: token
         if: ${{ steps.metadata.outputs.package-ecosystem != 'github_actions' }}
         with:
-          # The transom-dependabot App's client ID, which is not a secret.
+          # The chrisguidry-dependabot App's client ID, which is not a secret.
           client-id: Iv23li4gRE1t76V9r7Qe
           private-key: ${{ secrets.DEPENDABOT_APP_PRIVATE_KEY }}
           permission-contents: write
