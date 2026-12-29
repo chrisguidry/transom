@@ -5,11 +5,14 @@
 //! gives the browser only a session cookie.
 //!
 //! The app signs in through the same flow, in a Custom Tab, and gets a
-//! one-time code in place of the cookie, as `app.rs` describes.
+//! one-time code in place of the cookie, as `app.rs` describes. A person
+//! pairs a device that has no browser through it too, as `pairing.rs`
+//! describes.
 //!
 //! - `login:{state}`, a hash of one sign-in in progress: the issuer, the
 //!   PKCE verifier, the nonce, and the page to return to, and for a
-//!   sign-in the app began, its PKCE challenge and its callback.
+//!   sign-in the app began, its PKCE challenge and its callback. A pairing
+//!   has no page to return to, and holds the fields `pairing.rs` lists.
 
 use std::sync::Arc;
 
@@ -22,6 +25,7 @@ use serde::Deserialize;
 
 use super::app::AppSignIn;
 use super::issuer::{Declined, Rejection};
+use super::pairing::Pairing;
 use super::sessions::{self, Kind, SignedIn, hashed, random};
 use crate::app::{App, Failure};
 
@@ -115,9 +119,33 @@ pub(crate) async fn begin(
     Query(next): Query<Beginning>,
     headers: HeaderMap,
 ) -> Result<Response, Failure> {
+    let app_sign_in = AppSignIn::requested(&app, next.app, next.callback)?;
+    let next = local(next.next.as_deref());
+    let mut fields = vec![("next", next.as_str())];
+    if let Some(app_sign_in) = &app_sign_in {
+        fields.push(("app", &app_sign_in.challenge));
+        fields.push(("callback", app_sign_in.callback.as_str()));
+    }
+    let (location, login) = to_issuer(&app, &headers, &name, &fields).await?;
+    Ok((
+        StatusCode::SEE_OTHER,
+        [(LOCATION, location), (SET_COOKIE, login)],
+    )
+        .into_response())
+}
+
+/// Begins a sign-in with the issuer named `name`, which keeps `fields` for
+/// [`finish`], and returns the issuer's URL to send the browser to and the
+/// cookie that binds the sign-in to it.
+pub(super) async fn to_issuer(
+    app: &App,
+    headers: &HeaderMap,
+    name: &str,
+    fields: &[(&str, &str)],
+) -> Result<(String, String), Failure> {
     let issuer = app
         .issuers
-        .named(&name)
+        .named(name)
         .filter(|issuer| issuer.settings.client_id.is_some())
         .ok_or_else(|| {
             Failure::new(
@@ -125,26 +153,15 @@ pub(crate) async fn begin(
                 format!("no issuer {name} signs in browsers"),
             )
         })?;
-    let app_sign_in = AppSignIn::requested(&app, next.app, next.callback)?;
     let endpoints = issuer.endpoints().await.map_err(unavailable)?;
     let (state, verifier, nonce) = (random(), random(), random());
     let challenge = hashed(&verifier);
     let mut connection = app.store.connection().await?;
     let key = app.store.key(&format!("login:{state}"));
-    let next = local(next.next.as_deref());
-    let mut fields = vec![
-        ("issuer", name.as_str()),
-        ("verifier", &verifier),
-        ("nonce", &nonce),
-        ("next", &next),
-    ];
-    if let Some(app_sign_in) = &app_sign_in {
-        fields.push(("app", &app_sign_in.challenge));
-        fields.push(("callback", app_sign_in.callback.as_str()));
-    }
+    let own = [("issuer", name), ("verifier", &verifier), ("nonce", &nonce)];
     let mut pipe = redis::pipe();
     pipe.atomic()
-        .hset_multiple(&key, &fields)
+        .hset_multiple(&key, &[&own, fields].concat())
         .expire(&key, LOGIN_LIFETIME.cast_signed());
     pipe.query_async::<()>(&mut connection).await?;
     let mut url = url::Url::parse(&endpoints.authorization)
@@ -155,23 +172,14 @@ pub(crate) async fn begin(
             "client_id",
             issuer.settings.client_id.as_deref().unwrap_or_default(),
         )
-        .append_pair("redirect_uri", &callback(&app, &headers))
+        .append_pair("redirect_uri", &callback(app, headers))
         .append_pair("scope", &super::metadata::SCOPES.join(" "))
         .append_pair("state", &state)
         .append_pair("nonce", &nonce)
         .append_pair("code_challenge", &challenge)
         .append_pair("code_challenge_method", "S256");
-    Ok((
-        StatusCode::SEE_OTHER,
-        [
-            (LOCATION, url.to_string()),
-            (
-                SET_COOKIE,
-                set_cookie(LOGIN_COOKIE, &state, "Lax", LOGIN_LIFETIME),
-            ),
-        ],
-    )
-        .into_response())
+    let login = set_cookie(LOGIN_COOKIE, &state, "Lax", LOGIN_LIFETIME);
+    Ok((url.into(), login))
 }
 
 #[derive(Deserialize)]
@@ -187,7 +195,8 @@ fn refused(reason: impl std::fmt::Display) -> Failure {
 
 /// Finishes signing in when the issuer sends the browser back: trades the
 /// code for tokens, checks the ID token, and starts a session: in the
-/// browser's cookie, or for the app, behind a one-time code.
+/// browser's cookie, or for the app or a paired device, behind a one-time
+/// code.
 pub(crate) async fn finish(
     State(app): State<Arc<App>>,
     Query(returned): Query<Returned>,
@@ -210,12 +219,9 @@ pub(crate) async fn finish(
     let mut login: std::collections::HashMap<String, String> = connection.hgetall(&key).await?;
     let () = connection.del(&key).await?;
     let mut field = |name: &str| login.remove(name);
-    let (Some(issuer), Some(verifier), Some(nonce), Some(next)) = (
-        field("issuer"),
-        field("verifier"),
-        field("nonce"),
-        field("next"),
-    ) else {
+    let (Some(issuer), Some(verifier), Some(nonce)) =
+        (field("issuer"), field("verifier"), field("nonce"))
+    else {
         return Err(refused("this sign-in has expired; begin again"));
     };
     let issuer = app
@@ -253,6 +259,10 @@ pub(crate) async fn finish(
             .to_owned(),
     };
     let cleared = set_cookie(LOGIN_COOKIE, "", "Lax", 0);
+    if let Some(pairing) = Pairing::stored(&mut field) {
+        let page = pairing.show(&app, &person).await?;
+        return Ok(([(SET_COOKIE, cleared)], page).into_response());
+    }
     // The callback is checked again, so one taken off app_callbacks during
     // the sign-in is not used.
     if let Some(app_sign_in) = AppSignIn::requested(&app, field("app"), field("callback"))? {
@@ -263,6 +273,7 @@ pub(crate) async fn finish(
         )
             .into_response());
     }
+    let next = field("next").unwrap_or_else(|| "/".to_owned());
     let session = sessions::start(&app, &person, Kind::Browser).await?;
     let cookies = [
         set_cookie(SESSION_COOKIE, &session, "Strict", COOKIE_LIFETIME),

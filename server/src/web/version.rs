@@ -20,7 +20,7 @@ pub(crate) fn router() -> Router<Arc<App>> {
 
 /// Every file a page is built from or loads, by its path under `server/`'s
 /// `templates/` or `server/src/web/`, with its contents.
-const SOURCES: [(&str, &str); 20] = [
+const SOURCES: [(&str, &str); 21] = [
     (
         "static/htmx-2.0.11.min.js",
         include_str!("static/htmx-2.0.11.min.js"),
@@ -78,6 +78,10 @@ const SOURCES: [(&str, &str); 20] = [
     (
         "templates/ongoing.html",
         include_str!("../../templates/ongoing.html"),
+    ),
+    (
+        "templates/pairing.html",
+        include_str!("../../templates/pairing.html"),
     ),
     (
         "templates/situation.html",

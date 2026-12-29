@@ -25,5 +25,14 @@
     <p class="muted">Scan this code with the transom app to sign in.</p>
     <p class="muted">Get the app <a href="https://github.com/chrisguidry/transom/releases/latest">on GitHub</a>, or <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/chrisguidry/transom">add it to Obtainium</a> to keep it updated.</p>
   </div>
+  <h2>Pair a device</h2>
+  <div class="pair">
+    {% if pairs %}
+    <p class="muted">A device that has a camera and no browser signs in as @{{ name }} by scanning a code. You sign in again first, so that the device has a session of its own.</p>
+    <button hx-post="/@{{ name }}/devices" hx-swap="none">Pair a device</button>
+    {% else %}
+    <p class="muted">This server cannot pair a device that has no browser, because its <code>public_url</code> is not an <code>https</code> address.</p>
+    {% endif %}
+  </div>
 </section>
 {% endblock %}

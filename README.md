@@ -78,6 +78,10 @@ The apps connect to your server:
 
 Sign in to your server from the app.
 
+A device that has a camera and no browser signs in by scanning a code
+from "Pair a device" on the web UI's Devices page. The
+[`install`](skills/install/SKILL.md) skill has the steps.
+
 ## First use
 
 Sign in to the web UI at `https://transom.example.com` once. transom

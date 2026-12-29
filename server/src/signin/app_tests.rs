@@ -52,7 +52,7 @@ async fn sign_in(app: &TestApp, subject: &str, name: &str) -> (String, bool) {
 }
 
 /// Trades `code` and `verifier` at `/login/app`.
-async fn redeem(app: &TestApp, code: &str, verifier: &str) -> (StatusCode, Value) {
+pub(super) async fn redeem(app: &TestApp, code: &str, verifier: &str) -> (StatusCode, Value) {
     let body = json!({ "code": code, "verifier": verifier }).to_string();
     let (status, _, text) = request(
         app,
@@ -67,7 +67,7 @@ async fn redeem(app: &TestApp, code: &str, verifier: &str) -> (StatusCode, Value
 }
 
 /// Signs `@chris` in from the app, and returns the session's token.
-async fn signed_in(app: &TestApp) -> String {
+pub(super) async fn signed_in(app: &TestApp) -> String {
     let (location, _) = sign_in(app, "chris-subject", "chris").await;
     let (_, body) = redeem(app, &query(&location, "code"), VERIFIER).await;
     body["token"].as_str().unwrap().to_owned()
@@ -150,7 +150,7 @@ async fn a_code_is_spent_by_its_first_try() {
 }
 
 /// The seconds Redis keeps `name` for.
-async fn ttl(app: &TestApp, name: &str) -> i64 {
+pub(super) async fn ttl(app: &TestApp, name: &str) -> i64 {
     let mut connection = app.app.store.connection().await.unwrap();
     connection.ttl(app.app.store.key(name)).await.unwrap()
 }

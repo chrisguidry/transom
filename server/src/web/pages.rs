@@ -226,6 +226,8 @@ struct DevicesPage {
     devices: Vec<DeviceRow>,
     server: String,
     qr: Option<String>,
+    /// Whether this server can pair a device that has no browser.
+    pairs: bool,
 }
 
 /// The identity's devices, each with how it wakes, and the code a phone
@@ -235,6 +237,7 @@ pub(crate) fn devices(
     me: &str,
     devices: Vec<(String, Device)>,
     server: String,
+    pairs: bool,
 ) -> Result<Response, Failure> {
     let mut devices: Vec<DeviceRow> = devices
         .into_iter()
@@ -253,8 +256,27 @@ pub(crate) fn devices(
         me: Some(me.to_owned()),
         name: me.to_owned(),
         devices,
-        qr: qr::svg(&server),
+        qr: qr::svg(&server, "A QR code of this address"),
         server,
+        pairs,
+    })
+}
+
+#[derive(Template)]
+#[template(path = "pairing.html")]
+struct PairingPage {
+    me: Option<String>,
+    name: String,
+    qr: Option<String>,
+}
+
+/// The code that signs a device in as `me`, which holds `text`. The text
+/// is a secret, so the page shows it only as the code.
+pub(crate) fn pairing(me: &str, text: &str) -> Result<Response, Failure> {
+    page(&PairingPage {
+        me: Some(me.to_owned()),
+        name: me.to_owned(),
+        qr: qr::svg(text, "A QR code that signs a device in"),
     })
 }
 

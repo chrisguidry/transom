@@ -12,6 +12,9 @@ mod issuer;
 pub(crate) mod metadata;
 #[cfg(test)]
 mod metadata_tests;
+pub(crate) mod pairing;
+#[cfg(test)]
+mod pairing_tests;
 pub(crate) mod refreshing;
 #[cfg(test)]
 mod refreshing_tests;
@@ -22,6 +25,8 @@ pub(crate) mod sessions;
 pub(crate) mod test_issuer;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod unregistered_tests;
 
 use std::collections::HashMap;
 use std::sync::Arc;

@@ -216,6 +216,9 @@ ul.devices { margin: 0; border-top: 1px solid var(--rule); }
 /* Dark on light in both schemes, quiet zone included, since not every
    scanner reads a code drawn inverted. */
 .qr { width: 12rem; height: 12rem; border-radius: 4px; }
+/* A pairing code holds much more than the server's address, so it is
+   larger, for a small camera to tell its modules apart. */
+.pair.secret .qr { width: min(20rem, 100%); height: auto; }
 .qr rect { fill: #ffffff; }
 .qr path { fill: #23262b; }
 @media (prefers-reduced-motion: no-preference) {

@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Pair a device · transom{% endblock %}
+{% block content %}
+<section id="pairing" data-address="/@{{ name }}/devices">
+  <h1>Pair a device</h1>
+  <div class="pair secret">
+    <p>Scan this code with the device to sign it in as <strong>@{{ name }}</strong>.</p>
+    {% if let Some(qr) = qr %}{{ qr|safe }}{% endif %}
+    <p>Whoever scans this code signs in as <strong>@{{ name }}</strong>, so show it to no one else.</p>
+    <p class="muted">The code works once, within five minutes. A device that used it shows up under Devices, where Forget ends its access. One that does not register itself there is signed out after 10 minutes.</p>
+    <a class="button" href="/@{{ name }}/devices">Done</a>
+  </div>
+</section>
+{% endblock %}

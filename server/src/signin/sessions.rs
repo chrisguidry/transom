@@ -4,13 +4,15 @@
 //! - `session:{digest}`, a hash of one session: its issuer, subject, name,
 //!   refresh token, when it last refreshed and when the issuer last
 //!   confirmed it, its kind, and a field `device:{identity}:{id}` for each
-//!   device it registered. It is keyed by a digest of the token, so Redis
+//!   device it registered. A paired device's session also holds the field
+//!   `unregistered` until it registers a device. It is keyed by a digest of the token, so Redis
 //!   holds nothing a client could present.
 //! - `events:session:{digest}`, the channel that announces the session's
 //!   end, which closes the event streams it opened.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use aws_lc_rs::digest::{SHA256, digest};
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
@@ -33,6 +35,16 @@ const BROWSER_LIFETIME: u64 = 30 * 24 * 60 * 60;
 /// use, and ends when the issuer refuses. Forgetting the phone's device
 /// ends it at once.
 const APP_LIFETIME: u64 = 365 * 24 * 60 * 60;
+
+/// How long a paired device's session lasts, used or not, until it
+/// registers a device. Until then the devices page does not show it, so
+/// the person could not find it to end it.
+const UNREGISTERED_LIFETIME: Duration = Duration::from_mins(10);
+
+/// The field that marks a paired device's session that has registered no
+/// device. A session that never had it lasts as its kind does from the
+/// start, as the app's own sign-in does.
+const UNREGISTERED: &str = "unregistered";
 
 /// Who holds a session's token, which sets how long it lasts unused, and
 /// whether forgetting a device it registered ends it.
@@ -67,6 +79,9 @@ impl Kind {
 pub(crate) struct Session {
     pub(crate) digest: String,
     pub(crate) kind: Kind,
+    /// How much longer the session lasts if it registers no device, for
+    /// one that must.
+    pub(crate) unless_registered: Option<Duration>,
 }
 
 /// The person an issuer signed in, as a new session records them.
@@ -138,23 +153,40 @@ fn device_field(identity: &str, id: &str) -> String {
 
 /// Starts a session for `person`, and returns its token.
 pub(crate) async fn start(app: &App, person: &SignedIn, kind: Kind) -> Result<String, Failure> {
+    starting(app, person, kind, &[], kind.lifetime()).await
+}
+
+/// Starts a session for `person`'s paired device, which lasts only
+/// [`UNREGISTERED_LIFETIME`] unless it registers a device, and returns its
+/// token.
+pub(super) async fn start_unregistered(app: &App, person: &SignedIn) -> Result<String, Failure> {
+    let lifetime = UNREGISTERED_LIFETIME.as_secs().cast_signed();
+    starting(app, person, Kind::App, &[(UNREGISTERED, "1")], lifetime).await
+}
+
+async fn starting(
+    app: &App,
+    person: &SignedIn,
+    kind: Kind,
+    marks: &[(&str, &str)],
+    lifetime: i64,
+) -> Result<String, Failure> {
     let token = random();
     let key = key(app, &hashed(&token));
     let mut connection = app.store.connection().await?;
+    let refreshed = now().to_string();
+    let fields = [
+        ("issuer", person.issuer.as_str()),
+        ("subject", &person.subject),
+        ("name", &person.name),
+        ("refresh", &person.refresh),
+        ("refreshed", &refreshed),
+        ("kind", kind.stored()),
+    ];
     let mut pipe = redis::pipe();
     pipe.atomic()
-        .hset_multiple(
-            &key,
-            &[
-                ("issuer", person.issuer.as_str()),
-                ("subject", &person.subject),
-                ("name", &person.name),
-                ("refresh", &person.refresh),
-                ("refreshed", &now().to_string()),
-                ("kind", kind.stored()),
-            ],
-        )
-        .expire(&key, kind.lifetime());
+        .hset_multiple(&key, &[&fields, marks].concat())
+        .expire(&key, lifetime);
     pipe.query_async::<()>(&mut connection).await?;
     Ok(token)
 }
@@ -177,6 +209,10 @@ pub(crate) async fn session(app: &App, token: &str) -> Result<Verified, Failure>
 /// Checks the session with `digest`, refreshing it with its issuer when
 /// it is due, and extends its life. A session whose issuer refuses the
 /// refresh ends; one whose issuer cannot be reached carries on.
+///
+/// A session that must register a device first is not extended. Its
+/// registration may land after this has read the session, and this then
+/// changes nothing, so the lifetime that registering gives it stands.
 pub(crate) async fn check(app: &App, digest: &str) -> Result<Checked, Failure> {
     let mut connection = app.store.connection().await?;
     let key = key(app, digest);
@@ -191,7 +227,15 @@ pub(crate) async fn check(app: &App, digest: &str) -> Result<Checked, Failure> {
         Some("app") => Kind::App,
         _ => Kind::Browser,
     };
-    let () = connection.expire(&key, kind.lifetime()).await?;
+    let unless_registered = if fields.contains_key(UNREGISTERED) {
+        // Redis answers with a negative number for a session that has
+        // expired since it was read.
+        let left: i64 = connection.pttl(&key).await?;
+        Some(Duration::from_millis(left.try_into().unwrap_or_default()))
+    } else {
+        let () = connection.expire(&key, kind.lifetime()).await?;
+        None
+    };
     Ok(Checked::Current(Verified {
         issuer: issuer.clone(),
         subject: subject.clone(),
@@ -199,6 +243,7 @@ pub(crate) async fn check(app: &App, digest: &str) -> Result<Checked, Failure> {
         session: Some(Session {
             digest: digest.to_owned(),
             kind,
+            unless_registered,
         }),
     }))
 }
@@ -212,11 +257,17 @@ pub(crate) async fn exists(app: &App, digest: &str) -> redis::RedisResult<bool> 
 
 /// Lists a device in the session that registered it, unless the session
 /// has ended, so a session that ends can reach its devices one last time.
+/// The first device of a paired device's session gives the session the
+/// lifetime `ARGV[3]`, in the same step that removes its mark `ARGV[2]`,
+/// so no other request sees the one without the other.
 static LIST_DEVICE: LazyLock<Script> = LazyLock::new(|| {
     Script::new(
         r"
         if redis.call('EXISTS', KEYS[1]) == 1 then
             redis.call('HSET', KEYS[1], ARGV[1], 1)
+            if redis.call('HDEL', KEYS[1], ARGV[2]) == 1 then
+                redis.call('EXPIRE', KEYS[1], ARGV[3])
+            end
         end
         ",
     )
@@ -233,6 +284,8 @@ pub(crate) async fn list_device(
     LIST_DEVICE
         .key(key(app, digest))
         .arg(device_field(identity, id))
+        .arg(UNREGISTERED)
+        .arg(Kind::App.lifetime())
         .invoke_async(&mut connection)
         .await
 }

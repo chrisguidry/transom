@@ -67,7 +67,7 @@ docker run -p 8080:8080 -v "$PWD/transom.yaml:/transom.yaml:ro" \
 | `listen` | `0.0.0.0:8080` | The address people and agents reach. |
 | `redis_url` | `redis://127.0.0.1:6379` | The Redis that holds everything. |
 | `redis_prefix` | `transom` | The start of every key transom writes, so transom can share a Redis. |
-| `public_url` | the request's host | The URL people reach transom at. Browser sign-in sends the issuer back to it. |
+| `public_url` | the request's host | The URL people reach transom at. Browser sign-in sends the issuer back to it. Pairing a device that has no browser needs an `https` one. |
 | `issuers` | none | The trusted issuers, by name. See below. |
 | `retention` | `2d` | How long transom keeps an exchange after it ends, or a notification after it arrives, before it deletes it: seconds, or a duration such as `36h`. An open question and an open ongoing exchange are kept until they end. |
 | `ongoing_ttl` | `7d` | The lease of an ongoing exchange whose send gives neither `ttl` nor `until`: how long it stays open after its latest send before it ends with no end reported. Seconds, or a duration such as `3d`. |
@@ -224,3 +224,24 @@ any other key.
 
 A release builds its server and its apps from one commit, so an app
 is never newer than the server of the same tag.
+
+## A device with no browser
+
+A device that has a camera and no browser, and that speaks transom's
+HTTP API, signs in by scanning a code:
+
+1. Set `public_url` to an `https` address that the device can reach.
+2. In the web UI, open Devices and choose "Pair a device". transom sends
+   your browser to your issuer again, so that the device gets a session
+   of its own.
+3. Your browser comes back to a page with a code. Scan it with the
+   device. Show the code to no one else: whoever scans it signs in as
+   you. It works once, within five minutes. If it was already used or
+   has expired, begin again.
+4. A device that used the code shows up on your Devices page, where
+   Forget ends its access. The device adds itself there with a `PUT`
+   to `/@you/devices/<id>`. One that does not is signed out after 10
+   minutes, however much it uses its session.
+
+Only the web UI shows this code. The code under "Pair a phone" holds
+nothing but the server's address, for the Android app to scan.

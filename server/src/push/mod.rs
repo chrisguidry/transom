@@ -91,7 +91,7 @@ impl Keys {
 
 pub(crate) fn router() -> Router<Arc<App>> {
     Router::new()
-        .route("/{target}/devices", get(devices::list))
+        .route("/{target}/devices", get(devices::list).post(devices::pair))
         .route(
             "/{target}/devices/{device}",
             put(devices::put).delete(devices::remove),

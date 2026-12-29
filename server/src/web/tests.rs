@@ -56,6 +56,10 @@ async fn htmx_that_is_not_signed_in_takes_the_whole_page_to_sign_in() {
             Some("https://transom.example.com/exchanges/1"),
             "/login?next=%2Fexchanges%2F1",
         ),
+        (
+            Some("https://transom.example.com/login/callback?code=c&state=s"),
+            "/login?next=%2F",
+        ),
         (Some("not a url"), "/login?next=%2F"),
         (None, "/login?next=%2F"),
     ];
@@ -66,6 +70,17 @@ async fn htmx_that_is_not_signed_in_takes_the_whole_page_to_sign_in() {
             "{current:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_sign_in_that_failed_begins_again_from_the_start() {
+    let app = TestApp::new().await;
+    let cancelled = "/login/callback?error=access_denied&state=s";
+    let (status, headers, _) = request(&app, "GET", cancelled, "", &[HTML], "").await;
+    assert_eq!(
+        (status, headers["location"].to_str().unwrap()),
+        (StatusCode::SEE_OTHER, "/login?next=%2F")
+    );
 }
 
 #[tokio::test]

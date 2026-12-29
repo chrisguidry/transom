@@ -17,7 +17,7 @@ mod ongoing_tests;
 pub(crate) mod pages;
 #[cfg(test)]
 mod parties_tests;
-mod qr;
+pub(crate) mod qr;
 #[cfg(test)]
 mod tests;
 pub(crate) mod version;
@@ -64,6 +64,9 @@ const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; st
 /// sign-in page into part of the page, so its requests get the 401 with
 /// `HX-Redirect`, which htmx follows with the whole page before it looks
 /// at the status, back to the page the person was on.
+///
+/// A sign-in that failed at the issuer's callback begins again from `/`,
+/// since the callback's URL works once.
 pub(crate) async fn pages_layer(request: Request, next: Next) -> Response {
     if !wants_html(request.headers()) {
         return next.run(request).await;
@@ -82,6 +85,10 @@ pub(crate) async fn pages_layer(request: Request, next: Next) -> Response {
         crate::signin::browser::local(path.as_deref())
     } else {
         request.uri().path().to_owned()
+    };
+    let path = match path.split('?').next() {
+        Some("/login/callback") => "/".to_owned(),
+        _ => path,
     };
     let mut response = next.run(request).await;
     if response.status() == StatusCode::UNAUTHORIZED {

@@ -5,10 +5,13 @@
 //! and the app POSTs the code and its PKCE verifier to `/login/app` for
 //! the session's token. The verifier proves the app that redeems the code
 //! is the one that began the sign-in, as RFC 8252 asks of a native app.
+//! A device paired by a QR code redeems its code here too, as `pairing.rs`
+//! describes.
 //!
 //! - `app-code:{digest}`, a hash of one code not yet redeemed: the person
-//!   its session will be for, and the app's challenge. It is keyed by a
-//!   digest of the code, so Redis holds nothing the app could present.
+//!   its session will be for, the app's challenge, and which kind of
+//!   client it is for. It is keyed by a digest of the code, so Redis holds
+//!   nothing the app could present.
 
 use std::sync::Arc;
 
@@ -23,9 +26,33 @@ use super::SESSION_PREFIX;
 use super::sessions::{self, Kind, SignedIn, hashed, random};
 use crate::app::{App, Failure};
 
-/// How long a code waits to be redeemed: long enough for the app to come
-/// to the front and POST it.
-const CODE_LIFETIME: i64 = 60;
+/// Who a one-time code is for.
+#[derive(Clone, Copy)]
+pub(super) enum Redeemer {
+    /// The app that began the sign-in.
+    App,
+    /// A device that scans the code.
+    PairedDevice,
+}
+
+impl Redeemer {
+    /// How many seconds a code waits to be redeemed: long enough for the
+    /// app to come to the front and POST it, or for a person to find the
+    /// device and point its camera at the page.
+    fn waits(self) -> i64 {
+        match self {
+            Self::App => 60,
+            Self::PairedDevice => 5 * 60,
+        }
+    }
+
+    fn stored(self) -> &'static str {
+        match self {
+            Self::App => "app",
+            Self::PairedDevice => "paired-device",
+        }
+    }
+}
 
 /// A sign-in the app began: its PKCE challenge, and the allowed callback
 /// it asked for.
@@ -71,27 +98,40 @@ impl AppSignIn {
     /// Mints the one-time code for `person`'s session, and returns the
     /// callback that carries it to the app.
     pub(super) async fn hand_off(self, app: &App, person: &SignedIn) -> Result<String, Failure> {
-        let code = random();
-        let key = app.store.key(&format!("app-code:{}", hashed(&code)));
-        let mut connection = app.store.connection().await?;
-        let mut pipe = redis::pipe();
-        pipe.atomic()
-            .hset_multiple(
-                &key,
-                &[
-                    ("issuer", person.issuer.as_str()),
-                    ("subject", &person.subject),
-                    ("name", &person.name),
-                    ("refresh", &person.refresh),
-                    ("challenge", &self.challenge),
-                ],
-            )
-            .expire(&key, CODE_LIFETIME);
-        pipe.query_async::<()>(&mut connection).await?;
+        let code = mint(app, person, &self.challenge, Redeemer::App).await?;
         let mut location = self.callback;
         location.query_pairs_mut().append_pair("code", &code);
         Ok(location.into())
     }
+}
+
+/// Mints a one-time code for `person`'s session, which the holder of the
+/// verifier behind `challenge` may redeem.
+pub(super) async fn mint(
+    app: &App,
+    person: &SignedIn,
+    challenge: &str,
+    redeemer: Redeemer,
+) -> Result<String, Failure> {
+    let code = random();
+    let key = app.store.key(&format!("app-code:{}", hashed(&code)));
+    let mut connection = app.store.connection().await?;
+    let mut pipe = redis::pipe();
+    pipe.atomic()
+        .hset_multiple(
+            &key,
+            &[
+                ("issuer", person.issuer.as_str()),
+                ("subject", &person.subject),
+                ("name", &person.name),
+                ("refresh", &person.refresh),
+                ("challenge", challenge),
+                ("for", redeemer.stored()),
+            ],
+        )
+        .expire(&key, redeemer.waits());
+    pipe.query_async::<()>(&mut connection).await?;
+    Ok(code)
 }
 
 #[derive(Deserialize)]
@@ -136,6 +176,10 @@ pub(crate) async fn redeem(
         name: field("name").unwrap_or_default(),
         refresh: field("refresh").unwrap_or_default(),
     };
-    let token = sessions::start(&app, &person, Kind::App).await?;
+    let token = if field("for").as_deref() == Some(Redeemer::PairedDevice.stored()) {
+        sessions::start_unregistered(&app, &person).await?
+    } else {
+        sessions::start(&app, &person, Kind::App).await?
+    };
     Ok(Json(json!({ "token": format!("{SESSION_PREFIX}{token}") })).into_response())
 }

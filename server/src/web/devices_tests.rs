@@ -7,6 +7,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::json;
 
+use super::qr::testing::scanned;
 use crate::app::testing::{TestApp, request};
 
 const HTML: (&str, &str) = ("accept", "text/html,application/xhtml+xml");
@@ -122,38 +123,6 @@ async fn forget_deletes_the_device_and_the_page_no_longer_lists_it() {
         !after.contains("Pixel 9") && after.contains("A browser on Linux"),
         "{after}"
     );
-}
-
-/// What the page's QR code says, read back from its SVG: each `h` in the
-/// path is a run of dark modules, which this paints into a bitmap for a
-/// decoder to read as a camera's picture would be read.
-fn scanned(page: &str) -> String {
-    let start = page.find(r#"<svg class="qr""#).unwrap();
-    let svg = &page[start..start + page[start..].find("</svg>").unwrap()];
-    let view_box = svg.split("viewBox=\"0 0 ").nth(1).unwrap();
-    let size: usize = view_box.split(' ').next().unwrap().parse().unwrap();
-    let path = svg
-        .split(" d=\"")
-        .nth(1)
-        .unwrap()
-        .split('"')
-        .next()
-        .unwrap();
-    let mut dark = vec![false; size * size];
-    for run in path.split('M').filter(|run| !run.is_empty()) {
-        let (at, rest) = run.split_once('h').unwrap();
-        let (x, y) = at.split_once(' ').unwrap();
-        let (x, y): (usize, usize) = (x.parse().unwrap(), y.parse().unwrap());
-        let length: usize = rest.split('v').next().unwrap().parse().unwrap();
-        dark[y * size + x..y * size + x + length].fill(true);
-    }
-    let scale = 4;
-    let mut image = rqrr::PreparedImage::prepare_from_bitmap(size * scale, size * scale, |x, y| {
-        dark[(y / scale) * size + x / scale]
-    });
-    let grids = image.detect_grids();
-    assert_eq!(grids.len(), 1);
-    grids[0].decode().unwrap().1
 }
 
 #[tokio::test]

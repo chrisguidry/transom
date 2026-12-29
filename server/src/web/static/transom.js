@@ -11,6 +11,11 @@ document.addEventListener("htmx:afterRequest", (event) => {
   }
 });
 
+// The page with a pairing code answers the issuer's callback, whose URL
+// works once. Loading the page again loads the page it names instead.
+const address = document.querySelector("[data-address]")?.dataset.address;
+if (address) history.replaceState(null, "", address);
+
 // A deploy changes what the server serves while pages stay open, so a
 // page compares the version it was rendered with to the server's, and
 // loads itself again for a newer one. It checks when it loads, when its

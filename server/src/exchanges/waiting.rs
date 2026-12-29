@@ -102,18 +102,23 @@ struct Watch {
     channel: String,
     /// When the session is next checked, for a session that ends without
     /// a word, as one that expires unused does, and so its issuer is asked
-    /// as often as a session that makes requests.
+    /// as often as a session that makes requests. A session that must
+    /// register a device is first checked when its time to do so is over.
     tick: tokio::time::Interval,
 }
 
 impl Watch {
-    fn new(app: &Arc<App>, digest: String) -> Self {
+    fn new(app: &Arc<App>, session: &Session) -> Self {
         let every = app.session_checks;
+        // A second later, so that Redis has expired the session by then.
+        let first = session
+            .unless_registered
+            .map_or(every, |left| every.min(left + Duration::from_secs(1)));
         Self {
             app: app.clone(),
-            channel: app.store.key(&sessions::channel(&digest)),
-            digest,
-            tick: tokio::time::interval_at(tokio::time::Instant::now() + every, every),
+            channel: app.store.key(&sessions::channel(&session.digest)),
+            digest: session.digest.clone(),
+            tick: tokio::time::interval_at(tokio::time::Instant::now() + first, every),
         }
     }
 
@@ -185,7 +190,7 @@ where
     C: FnMut(Option<Heard>) -> F + Send + 'static,
     F: Future<Output = Result<Step, Failure>> + Send,
 {
-    let watch = session.map(|session| Watch::new(app, session.digest.clone()));
+    let watch = session.map(|session| Watch::new(app, session));
     let mut channels = channels.to_vec();
     channels.extend(session.map(|session| sessions::channel(&session.digest)));
     let subscription = app.store.subscribe(&channels).await?;

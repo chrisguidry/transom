@@ -23,8 +23,8 @@ use super::encryption::{Receiver, encrypt};
 use crate::app::{App, Failure};
 use crate::identities::records::Identity;
 use crate::identities::{Resolved, caller, resolve};
-use crate::signin::Verified;
 use crate::signin::sessions::{self, Kind};
+use crate::signin::{Verified, pairing};
 
 type Outcome = Result<Response, Failure>;
 
@@ -215,7 +215,7 @@ async fn own(
 }
 
 /// The devices, and the key a browser subscribes with; or, for a browser,
-/// the page that lists them and pairs a phone.
+/// the page that lists them and pairs a phone or another device.
 pub(crate) async fn list(
     State(app): State<Arc<App>>,
     Path(path): Path<String>,
@@ -228,7 +228,8 @@ pub(crate) async fn list(
     };
     if crate::web::wants_html(&headers) {
         let devices = of(&app, &identity.id).await?;
-        return crate::web::pages::devices(&identity.name, devices, app.origin(&headers));
+        let pairs = pairing::server(&app).is_some();
+        return crate::web::pages::devices(&identity.name, devices, app.origin(&headers), pairs);
     }
     let key = app.push.vapid(&app).await?.public_key();
     let devices: Vec<_> = of(&app, &identity.id)
@@ -237,6 +238,21 @@ pub(crate) async fn list(
         .map(|(id, device)| json!({ "id": id, "name": device.name, "wake": device.wake }))
         .collect();
     Ok(Json(json!({ "key": key, "devices": devices })).into_response())
+}
+
+/// Begins pairing a device that has no browser, by sending the person's
+/// browser to sign in again for it. The device adds itself with a PUT once
+/// it has its session.
+pub(crate) async fn pair(
+    State(app): State<Arc<App>>,
+    Path(path): Path<String>,
+    headers: HeaderMap,
+    verified: Verified,
+) -> Outcome {
+    match own(&app, &path, &verified).await? {
+        Ok(_) => pairing::begin(&app, &verified, &headers).await,
+        Err(moved) => Ok(moved),
+    }
 }
 
 /// Adds a device under the id it chose, or replaces it, as when a browser
