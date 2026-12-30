@@ -5,7 +5,7 @@ use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use super::inbox::{Inbox, inbox};
-use crate::app::testing::{TestApp, decide, request};
+use crate::app::testing::{TestApp, decide, individual, request};
 
 fn now() -> Timestamp {
     "2026-11-05T12:00:00Z".parse().unwrap()
@@ -120,11 +120,8 @@ async fn pages(text: &str) -> (String, String) {
     let app = TestApp::new().await;
     let json = ("content-type", "application/json");
     let html = ("accept", "text/html");
-    let chris = app.issuer.token("chris");
-    let bot = app.issuer.token("review-bot");
-    for (path, token) in [("/@chris", &chris), ("/@review-bot", &bot)] {
-        request(&app, "PUT", path, token, &[], "").await;
-    }
+    let chris = individual(&app, "chris").await;
+    let bot = individual(&app, "review-bot").await;
     let asked = json!({ "summary": "What changed?", "prompt": "" }).to_string();
     let (_, _, sent) = request(&app, "POST", "/@review-bot", &chris, &[json], asked).await;
     let sent: Value = serde_json::from_str(&sent).unwrap();

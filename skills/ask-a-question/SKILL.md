@@ -115,6 +115,11 @@ transom answers with the exchange. Its `state` says how it ended:
 | `replaced` | You sent a newer message with the same `key`. | Follow the newer exchange. |
 | `ended` | An ongoing exchange ended: by its sender, by a recipient, or when its lease ran out. `ended_by` says which. | The `report-a-situation` skill covers ongoing exchanges. |
 
+A `403`, or the same words from `ask`, means that transom sent nothing.
+When the recipient only sends, nobody would read the question, so ask
+someone else. When your own `initiates` is false, the
+[`become-a-sender`](../become-a-sender/SKILL.md) skill says how to set it.
+
 ## Come back later
 
 Keep the exchange's `id` and `url`. With MCP, `check` returns the

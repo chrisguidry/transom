@@ -8,11 +8,15 @@
 //!   individual yet creates one under the issuer's name claim, which is how
 //!   a person first signs in.
 //! - `PATCH /@{name}` renames an identity, and sets its display name and
-//!   webhook. Its old name answers with a `308 Permanent Redirect` to the
-//!   new one until someone else claims it.
+//!   webhook, and an individual's `initiates` and `replies`, which
+//!   `listening.rs` describes. Its old name answers with a `308 Permanent
+//!   Redirect` to the new one until someone else claims it.
 //! - `/@{name}/picture` is its picture, which `pictures.rs` describes.
 
 pub(crate) mod dimensions;
+pub(crate) mod listening;
+#[cfg(test)]
+mod listening_tests;
 mod members;
 pub(crate) mod names;
 pub(crate) mod pictures;
@@ -36,6 +40,7 @@ use serde_json::json;
 
 use crate::app::{App, Failure};
 use crate::signin::Verified;
+use listening::Settings;
 pub(crate) use members::join;
 use names::Name;
 use records::{Claim, Identity, Kind, Lookup};
@@ -102,25 +107,37 @@ fn target(path: &str) -> Result<Name, Failure> {
     Name::parse(name).map_err(|reason| Failure::new(StatusCode::BAD_REQUEST, reason))
 }
 
-/// An identity as JSON, the same for whoever asks.
-pub(crate) fn describe(app: &App, identity: &Identity) -> serde_json::Value {
+/// An identity as JSON for someone to whom it `replies`, as
+/// `listening::listens` answers. That is the same for whoever asks about an
+/// individual, and differs between the members of a group.
+pub(crate) fn describe(app: &App, identity: &Identity, replies: bool) -> serde_json::Value {
     json!({
         "name": identity.name,
         "kind": identity.kind.as_str(),
         "display_name": identity.display_name,
         "picture": pictures::url(app, identity),
+        "initiates": identity.initiates,
+        "replies": replies,
     })
 }
 
-/// An identity as JSON, with its webhook for those who manage it.
-fn view(app: &App, status: StatusCode, identity: &Identity, webhook: Option<&str>) -> Response {
-    let mut body = describe(app, identity);
+/// Answers with an identity as JSON for `viewer`, with its webhook for
+/// those who manage it.
+async fn view(
+    app: &App,
+    status: StatusCode,
+    identity: &Identity,
+    viewer: &str,
+    webhook: Option<&str>,
+) -> Outcome {
+    let replies = listening::listens(app, identity, viewer).await?;
+    let mut body = describe(app, identity, replies);
     if let Some(webhook) = webhook {
         body["webhook"] = json!(webhook);
     }
     let body = Json(body);
     let location = format!("/@{}", identity.name);
-    (status, [(LOCATION, location)], body).into_response()
+    Ok((status, [(LOCATION, location)], body).into_response())
 }
 
 /// The handle a former name's redirect names, such as `@guid.foo`, for a
@@ -140,27 +157,30 @@ fn taken(name: &Name) -> Failure {
     Failure::new(StatusCode::FORBIDDEN, format!("the name {name} is taken"))
 }
 
+/// The name that the issuer gives the caller, when it is usable as one.
+fn issued(verified: &Verified) -> Option<Name> {
+    let name = verified.name.as_deref()?;
+    Name::parse(&name.to_lowercase()).ok()
+}
+
 /// The individual the caller's token is bound to. A token with no
-/// individual yet gets one, named by the issuer's name claim.
+/// individual yet gets one, named by the issuer's name claim, which is how
+/// a person first signs in, so it both starts exchanges and listens.
 pub(crate) async fn caller(app: &App, verified: &Verified) -> Result<Identity, Failure> {
     let store = &app.store;
     if let Some(id) = records::bound(store, &verified.issuer, &verified.subject).await? {
         return Ok(records::identity(store, &id).await?);
     }
-    let name = verified
-        .name
-        .as_deref()
-        .and_then(|name| Name::parse(&name.to_lowercase()).ok())
-        .ok_or_else(|| {
-            Failure::new(
-                StatusCode::CONFLICT,
-                "your token carries no usable name; choose one with a PUT to /@{name}",
-            )
-        })?;
+    let name = issued(verified).ok_or_else(|| {
+        Failure::new(
+            StatusCode::CONFLICT,
+            "your token carries no usable name; choose one with a PUT to /@{name}",
+        )
+    })?;
     // A token with no individual cannot hold a former name, so anything
     // but a new individual means the name belongs to someone else.
-    let Claim::Created(id) =
-        records::claim(store, &name, &verified.issuer, &verified.subject).await?
+    let Claim::Created { id, .. } =
+        records::claim(store, &name, &verified.issuer, &verified.subject, true).await?
     else {
         return Err(Failure::new(
             StatusCode::CONFLICT,
@@ -170,13 +190,19 @@ pub(crate) async fn caller(app: &App, verified: &Verified) -> Result<Identity, F
     Ok(records::identity(store, &id).await?)
 }
 
+/// An identity, and the id of the caller, who may change it.
+struct Managed {
+    identity: Identity,
+    caller: String,
+}
+
 /// The identity a path names, if the caller may change it, or a redirect
 /// for a former name.
 async fn managed(
     app: &App,
     path: &str,
     verified: &Verified,
-) -> Result<Result<Identity, Response>, Failure> {
+) -> Result<Result<Managed, Response>, Failure> {
     let name = target(path)?;
     let caller = caller(app, verified).await?;
     let identity = match records::lookup(&app.store, &name).await? {
@@ -189,21 +215,21 @@ async fn managed(
             ));
         }
     };
-    if !manages(app, &identity, Some(&caller.id)).await? {
+    if !manages(app, &identity, &caller.id).await? {
         return Err(Failure::new(
             StatusCode::FORBIDDEN,
             format!("you may not change {name}"),
         ));
     }
-    Ok(Ok(identity))
+    Ok(Ok(Managed {
+        identity,
+        caller: caller.id,
+    }))
 }
 
 /// Whether `caller` may change `identity`: it is that individual, or a
 /// member of that group.
-async fn manages(app: &App, identity: &Identity, caller: Option<&str>) -> Result<bool, Failure> {
-    let Some(caller) = caller else {
-        return Ok(false);
-    };
+async fn manages(app: &App, identity: &Identity, caller: &str) -> Result<bool, Failure> {
     if identity.id == caller {
         return Ok(true);
     }
@@ -222,12 +248,19 @@ async fn show(
     let caller = caller(&app, &verified).await?;
     match records::lookup(&app.store, &name).await? {
         Lookup::Current(identity) => {
-            let webhook = if manages(&app, &identity, Some(&caller.id)).await? {
+            let webhook = if manages(&app, &identity, &caller.id).await? {
                 records::webhook(&app.store, &identity.id).await?
             } else {
                 None
             };
-            Ok(view(&app, StatusCode::OK, &identity, webhook.as_deref()))
+            view(
+                &app,
+                StatusCode::OK,
+                &identity,
+                &caller.id,
+                webhook.as_deref(),
+            )
+            .await
         }
         Lookup::Former(identity) => Ok(redirect(&identity)),
         Lookup::Free => Err(Failure::new(
@@ -237,6 +270,12 @@ async fn show(
     }
 }
 
+/// Claims a free name. A new individual listens from the start when the
+/// name is the one its issuer gives it, as `caller` would have made it, or
+/// when a person claims it from a session, which only a person's sign-in
+/// begins, as someone whose name was taken does. One that takes another
+/// name with an issuer's own token may be a script that only sends, so it
+/// listens once it says so.
 async fn claim(
     State(app): State<Arc<App>>,
     Path(path): Path<String>,
@@ -244,36 +283,41 @@ async fn claim(
 ) -> Outcome {
     let name = target(&path)?;
     let store = &app.store;
-    match records::claim(store, &name, &verified.issuer, &verified.subject).await? {
+    let listens = verified.session.is_some() || issued(&verified).as_ref() == Some(&name);
+    match records::claim(store, &name, &verified.issuer, &verified.subject, listens).await? {
         Claim::Current { id, caller } => {
             let identity = records::identity(store, &id).await?;
-            if manages(&app, &identity, caller.as_deref()).await? {
-                Ok(view(&app, StatusCode::OK, &identity, None))
-            } else {
-                Err(taken(&name))
+            match caller {
+                Some(caller) if manages(&app, &identity, &caller).await? => {
+                    view(&app, StatusCode::OK, &identity, &caller, None).await
+                }
+                _ => Err(taken(&name)),
             }
         }
         Claim::Former(id) => Ok(redirect(&records::identity(store, &id).await?)),
-        Claim::Created(id) => {
+        Claim::Created { id, caller } => {
             let identity = records::identity(store, &id).await?;
             // A new group's one member is the individual who created it,
             // and a new individual has no members.
             for member in records::members(store, &id).await? {
                 crate::exchanges::announce_groups(&app, &member).await?;
             }
-            Ok(view(&app, StatusCode::CREATED, &identity, None))
+            view(&app, StatusCode::CREATED, &identity, &caller, None).await
         }
     }
 }
 
-/// A change to an identity: a new name, display name, or webhook, or any
-/// of them. An empty `display_name` or `webhook` removes it.
+/// A change to an identity: a new name, display name, or webhook, an
+/// individual's `initiates` or `replies`, or any of them. An empty
+/// `display_name` or `webhook` removes it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Change {
     name: Option<String>,
     display_name: Option<String>,
     webhook: Option<String>,
+    initiates: Option<bool>,
+    replies: Option<bool>,
 }
 
 const MOST_DISPLAY_NAME: usize = 64;
@@ -328,16 +372,25 @@ async fn change(
         .map(display_name)
         .transpose()?;
     let new_webhook = change.webhook.as_deref().map(webhook).transpose()?;
-    if new_name.is_none() && new_display_name.is_none() && new_webhook.is_none() {
+    let settings = Settings {
+        initiates: change.initiates,
+        replies: change.replies,
+    };
+    if new_name.is_none()
+        && new_display_name.is_none()
+        && new_webhook.is_none()
+        && settings.is_empty()
+    {
         return Err(Failure::new(
             StatusCode::BAD_REQUEST,
-            "change a name, a display name, a webhook, or any of them",
+            "change a name, a display name, a webhook, initiates, replies, or any of them",
         ));
     }
-    let identity = match managed(&app, &path, &verified).await? {
-        Ok(identity) => identity,
+    let Managed { identity, caller } = match managed(&app, &path, &verified).await? {
+        Ok(managed) => managed,
         Err(moved) => return Ok(moved),
     };
+    settings.check(&identity)?;
     if let Some(new_name) = &new_name
         && !records::rename(&app.store, &identity, new_name).await?
     {
@@ -352,7 +405,11 @@ async fn change(
     if let Some(new_webhook) = new_webhook {
         records::set_webhook(&app.store, &identity.id, new_webhook).await?;
     }
+    if !settings.is_empty() {
+        let Settings { initiates, replies } = settings;
+        records::set_listening(&app.store, &identity.id, initiates, replies).await?;
+    }
     let identity = records::identity(&app.store, &identity.id).await?;
     let webhook = records::webhook(&app.store, &identity.id).await?;
-    Ok(view(&app, StatusCode::OK, &identity, webhook.as_deref()))
+    view(&app, StatusCode::OK, &identity, &caller, webhook.as_deref()).await
 }

@@ -24,7 +24,7 @@ use bytes::Bytes;
 use redis::AsyncCommands;
 
 use super::records::{self, Identity, Lookup, TRANSOM};
-use super::{caller, dimensions, managed, target};
+use super::{Managed, caller, dimensions, managed, target};
 use crate::app::{App, Failure};
 use crate::exchanges::attachments::sniff;
 use crate::signin::Verified;
@@ -118,8 +118,8 @@ pub(super) async fn put(
     verified: Verified,
     body: Bytes,
 ) -> Outcome {
-    let identity = match managed(&app, &path, &verified).await? {
-        Ok(identity) => identity,
+    let Managed { identity, caller } = match managed(&app, &path, &verified).await? {
+        Ok(managed) => managed,
         Err(moved) => return Ok(moved),
     };
     let content_type = check(&body)?;
@@ -140,12 +140,7 @@ pub(super) async fn put(
     let () = pipe.query_async(&mut connection).await?;
     let identity = records::identity(store, &identity.id).await?;
     let webhook = records::webhook(store, &identity.id).await?;
-    Ok(super::view(
-        &app,
-        StatusCode::OK,
-        &identity,
-        webhook.as_deref(),
-    ))
+    super::view(&app, StatusCode::OK, &identity, &caller, webhook.as_deref()).await
 }
 
 pub(super) async fn remove(
@@ -153,8 +148,8 @@ pub(super) async fn remove(
     Path(path): Path<String>,
     verified: Verified,
 ) -> Outcome {
-    let identity = match managed(&app, &path, &verified).await? {
-        Ok(identity) => identity,
+    let Managed { identity, .. } = match managed(&app, &path, &verified).await? {
+        Ok(managed) => managed,
         Err(moved) => return Ok(moved),
     };
     let store = &app.store;

@@ -7,6 +7,8 @@
 //!   individual bound to them.
 //! - `identity:{id}`, a hash of one identity's name and kind, and its
 //!   webhook, display name, and the version of its picture, if it set them.
+//!   An individual's has `initiates` and `replies` too, each `1` or `0`. One
+//!   stored before they existed has neither, which reads as `1`.
 //! - `picture:{id}`, a hash of an identity's picture: its bytes, its type,
 //!   and its version, which is the hash of its bytes.
 //! - `members:{id}`, the set of the ids of a group's members.
@@ -45,7 +47,24 @@ pub(crate) struct Identity {
     pub(crate) display_name: Option<String>,
     /// The version of the identity's picture, if it has one.
     pub(crate) picture: Option<String>,
+    /// Whether it may start exchanges, which a group never does.
+    pub(crate) initiates: bool,
+    /// Whether an individual listens, so others may start an exchange with
+    /// it. A group's says nothing: [`super::listening::listens`] answers
+    /// for its members.
+    pub(crate) replies: bool,
 }
+
+/// An identity's fields as Redis has them, in the order [`identity`] asks
+/// for them.
+type Fields = (
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<bool>,
+    Option<bool>,
+);
 
 /// What a name refers to.
 pub(crate) enum Lookup {
@@ -73,12 +92,18 @@ pub(crate) async fn bound(
 
 pub(crate) async fn identity(store: &Store, id: &str) -> redis::RedisResult<Identity> {
     let mut connection = store.connection().await?;
-    let (name, kind, display_name, picture): (String, String, Option<String>, Option<String>) =
-        redis::cmd("HMGET")
-            .arg(store.key(&format!("identity:{id}")))
-            .arg(&["name", "kind", "display_name", "picture"])
-            .query_async(&mut connection)
-            .await?;
+    let (name, kind, display_name, picture, initiates, replies): Fields = redis::cmd("HMGET")
+        .arg(store.key(&format!("identity:{id}")))
+        .arg(&[
+            "name",
+            "kind",
+            "display_name",
+            "picture",
+            "initiates",
+            "replies",
+        ])
+        .query_async(&mut connection)
+        .await?;
     let kind = if kind == "group" {
         Kind::Group
     } else {
@@ -90,6 +115,8 @@ pub(crate) async fn identity(store: &Store, id: &str) -> redis::RedisResult<Iden
         kind,
         display_name,
         picture,
+        initiates: kind == Kind::Individual && initiates.unwrap_or(true),
+        replies: replies.unwrap_or(true),
     })
 }
 
@@ -131,8 +158,9 @@ pub(crate) enum Claim {
     /// The name is one the caller gave up, and this is the caller's id.
     Former(String),
     /// A new identity was created with this id: an individual for a token
-    /// with none, or a group with the caller as its first member.
-    Created(String),
+    /// with none, which is the caller now, or a group with the caller as its
+    /// first member.
+    Created { id: String, caller: String },
 }
 
 /// Looks up the name and claims it in one step, so two requests racing
@@ -156,18 +184,22 @@ static CLAIM: LazyLock<Script> = LazyLock::new(|| {
             redis.call('SADD', ARGV[4] .. caller, id)
         else
             redis.call('HSET', bindings, binding, id)
-            redis.call('HSET', identity, 'name', name, 'kind', 'individual')
+            redis.call('HSET', identity, 'name', name, 'kind', 'individual',
+                'initiates', 1, 'replies', ARGV[5])
         end
         return {'created', id, caller or id}
         ",
     )
 });
 
+/// Claims `name` for the token's individual. A new individual listens if
+/// `replies` says so, which changes nothing about one there already is.
 pub(crate) async fn claim(
     store: &Store,
     name: &Name,
     issuer: &str,
     subject: &str,
+    replies: bool,
 ) -> redis::RedisResult<Claim> {
     let id = ulid::Ulid::generate().to_string();
     let mut connection = store.connection().await?;
@@ -181,6 +213,7 @@ pub(crate) async fn claim(
         .arg(binding(issuer, subject))
         .arg(&id)
         .arg(store.key("groups:"))
+        .arg(replies)
         .invoke_async(&mut connection)
         .await?;
     Ok(match status.as_str() {
@@ -189,7 +222,7 @@ pub(crate) async fn claim(
             caller: Some(caller).filter(|caller| !caller.is_empty()),
         },
         "former" => Claim::Former(found),
-        _ => Claim::Created(found),
+        _ => Claim::Created { id: found, caller },
     })
 }
 
@@ -229,7 +262,7 @@ pub(crate) async fn rename(
 /// The id and the name of transom's own identity, which sends consent
 /// requests and invitations. It is registered when the server starts, so
 /// the name is always taken, and no token is bound to it, so no one can
-/// sign in as it.
+/// sign in as it, or read what is sent to it: it only sends.
 pub(crate) const TRANSOM: &str = "transom";
 
 pub(crate) async fn register_transom(store: &Store) -> redis::RedisResult<()> {
@@ -239,7 +272,7 @@ pub(crate) async fn register_transom(store: &Store) -> redis::RedisResult<()> {
         .hset_nx(store.key("names"), TRANSOM, TRANSOM)
         .hset_multiple(
             store.key(&format!("identity:{TRANSOM}")),
-            &[("name", TRANSOM), ("kind", "individual")],
+            &[("name", TRANSOM), ("kind", "individual"), ("replies", "0")],
         );
     super::pictures::picture_transom(store, &mut pipe);
     pipe.query_async(&mut connection).await
@@ -250,6 +283,22 @@ pub(crate) async fn members(store: &Store, group: &str) -> redis::RedisResult<Ve
     connection
         .smembers(store.key(&format!("members:{group}")))
         .await
+}
+
+/// Whether any of the individuals `ids` has `replies` true, read in one
+/// round trip however many they are.
+pub(crate) async fn any_replies(store: &Store, ids: &[String]) -> redis::RedisResult<bool> {
+    // Redis refuses a pipeline with no commands in it.
+    if ids.is_empty() {
+        return Ok(false);
+    }
+    let mut connection = store.connection().await?;
+    let mut pipe = redis::pipe();
+    for id in ids {
+        pipe.hget(store.key(&format!("identity:{id}")), "replies");
+    }
+    let replies: Vec<Option<bool>> = pipe.query_async(&mut connection).await?;
+    Ok(replies.into_iter().any(|replies| replies.unwrap_or(true)))
 }
 
 pub(crate) async fn add_member(store: &Store, group: &str, id: &str) -> redis::RedisResult<()> {
@@ -317,6 +366,24 @@ pub(crate) async fn set_webhook(
         Some(url) => connection.hset(key, "webhook", url).await,
         None => connection.hdel(key, "webhook").await,
     }
+}
+
+/// Sets each of an individual's `initiates` and `replies` that is given.
+pub(crate) async fn set_listening(
+    store: &Store,
+    id: &str,
+    initiates: Option<bool>,
+    replies: Option<bool>,
+) -> redis::RedisResult<()> {
+    let given = [("initiates", initiates), ("replies", replies)];
+    let given: Vec<(&str, bool)> = given
+        .into_iter()
+        .filter_map(|(setting, value)| Some((setting, value?)))
+        .collect();
+    let mut connection = store.connection().await?;
+    connection
+        .hset_multiple(store.key(&format!("identity:{id}")), &given)
+        .await
 }
 
 /// Sets or, with `None`, removes the name an identity is shown by.

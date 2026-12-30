@@ -165,7 +165,8 @@ fn read(shell: &Rc<Shell>, id: &str) {
 
 /// Asks the server whether this person can write to the other party of
 /// exchange `id`, and has the page draw again through `later` when they
-/// can.
+/// can. Each page that opens starts without the button and asks anew, so
+/// one opened after the other party stopped listening never offers it.
 fn offer(shell: &Rc<Shell>, id: &str, reachable: &Rc<Cell<bool>>, later: &Rc<impl Fn() + 'static>) {
     let snapshot = shell.snapshot();
     let (Some(client), Some(me), Some(entry)) =

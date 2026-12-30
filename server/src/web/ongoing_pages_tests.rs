@@ -7,16 +7,10 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 
-use crate::app::testing::{TestApp, decide, request};
+use crate::app::testing::{TestApp, decide, individual, request};
 
 const HTML: (&str, &str) = ("accept", "text/html,application/xhtml+xml");
 const JSON: (&str, &str) = ("content-type", "application/json");
-
-async fn individual(app: &TestApp, name: &str) -> String {
-    let token = app.issuer.token(&ulid::Ulid::generate().to_string());
-    request(app, "PUT", &format!("/@{name}"), &token, &[], "").await;
-    token
-}
 
 /// `@chris`, who allowed `@alertmanager`, and the ongoing exchange that
 /// `@alertmanager` started with `body`: the app, the sender's token,

@@ -72,6 +72,21 @@ mod tests {
         assert_eq!(names, ["alice"]);
     }
 
+    /// An exchange's page asks each time it opens, so it stops offering a
+    /// message to them.
+    #[tokio::test]
+    async fn one_that_stops_listening_is_a_contact_no_more() {
+        let pair = Pair::start().await;
+        let client = pair.client();
+        let before = client.contacts("@bob").await.unwrap().len();
+        let only_sends = json!({ "replies": false });
+        pair.server
+            .call(Method::PATCH, "/@alice", &pair.alice, only_sends)
+            .await;
+        let after = client.contacts("@bob").await.unwrap().len();
+        assert_eq!((before, after), (1, 0));
+    }
+
     #[tokio::test]
     async fn a_message_asks_or_only_tells() {
         let pair = Pair::start().await;

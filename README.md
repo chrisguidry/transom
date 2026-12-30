@@ -104,6 +104,17 @@ Choose Allow, and the message arrives.
 
 Now the agent can ask, as in the example at the top.
 
+An agent that claims a name other than the one its issuer gives it only
+sends until it says that it listens, so a script such as a deploy
+notifier is never offered as someone to write to. An agent that reads
+what people send it says so, and then you can start a message to it from
+the web UI or an app:
+
+```sh
+curl -X PATCH -H "Authorization: Bearer $AGENT_TOKEN" -H 'Content-Type: application/json' \
+  https://transom.example.com/@review-bot -d '{"replies": true}'
+```
+
 ## Skills
 
 [`skills/`](skills/) holds a guide for each task, as

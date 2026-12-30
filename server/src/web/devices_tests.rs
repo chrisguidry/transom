@@ -8,16 +8,10 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::json;
 
 use super::qr::testing::scanned;
-use crate::app::testing::{TestApp, request};
+use crate::app::testing::{TestApp, individual, request};
 
 const HTML: (&str, &str) = ("accept", "text/html,application/xhtml+xml");
 const JSON: (&str, &str) = ("content-type", "application/json");
-
-async fn individual(app: &TestApp, name: &str) -> String {
-    let token = app.issuer.token(&ulid::Ulid::generate().to_string());
-    request(app, "PUT", &format!("/@{name}"), &token, &[], "").await;
-    token
-}
 
 /// A browser's device, subscribed with a real P-256 key.
 fn browser() -> String {

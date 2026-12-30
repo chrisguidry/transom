@@ -311,6 +311,30 @@ pub(crate) mod testing {
         store
     }
 
+    /// Signs in `subject` as a person, whom the issuer names `name`, and
+    /// returns their token.
+    pub(crate) async fn person(app: &TestApp, subject: &str, name: &str) -> String {
+        let token = app.issuer.token_named(subject, name);
+        let (status, _, _) = request(app, "GET", &format!("/@{name}"), &token, &[], "").await;
+        assert_eq!(status, StatusCode::OK);
+        token
+    }
+
+    /// A new individual named `name` that both starts exchanges and listens
+    /// for them, and its token.
+    pub(crate) async fn individual(app: &TestApp, name: &str) -> String {
+        person(app, &ulid::Ulid::generate().to_string(), name).await
+    }
+
+    /// A new individual that claims `name` with an issuer's token, as an
+    /// agent does, so it only sends, and its token.
+    pub(crate) async fn agent(app: &TestApp, name: &str) -> String {
+        let token = app.issuer.token(&ulid::Ulid::generate().to_string());
+        let (status, _, _) = request(app, "PUT", &format!("/@{name}"), &token, &[], "").await;
+        assert_eq!(status, StatusCode::CREATED);
+        token
+    }
+
     /// Replies `choice` to the open exchange `@transom` sent to `@{name}`, as
     /// `token`, and returns that exchange's id.
     pub(crate) async fn decide(app: &TestApp, token: &str, name: &str, choice: &str) -> String {

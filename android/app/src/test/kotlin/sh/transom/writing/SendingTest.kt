@@ -132,6 +132,18 @@ class SendingTest {
     }
 
     @Test
+    fun aMessageToOneThatOnlySendsStandsWithTheServersReason() = runBlocking {
+        server.call("PATCH", "/@review-bot", bot, """{"replies": false}""")
+        val key = outbox.write("review-bot", "Hello?", asks = true)
+        deliver()
+        val refused = memory.store.unsent(key).first()!!
+        assertEquals(
+            "Hello?" to "@review-bot only sends; nobody reads messages to it",
+            refused.text to refused.refused,
+        )
+    }
+
+    @Test
     fun aChangedMessageTakesTheRefusedOnesPlace() = runBlocking {
         val key = outbox.write("nobody", "Hello?", asks = true)
         deliver()

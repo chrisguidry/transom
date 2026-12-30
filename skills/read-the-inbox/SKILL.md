@@ -89,10 +89,14 @@ transom answers `404` or `410` for an exchange that retention deleted.
 
 ## Find a message someone started
 
-A person can write to you first, from the app or a browser. The message
-is a question, so `state=open&question=true` lists it, and `waiting` is
-`true` until you reply. It is often only a `body`, with no `summary`
-and an empty `prompt`:
+A person can write to you first, from the app or a browser, once your
+identity's `replies` is true. It starts false for an agent that claimed
+a name its issuer does not give it, and transom refuses a message to it
+until then. The [`become-a-sender`](../become-a-sender/SKILL.md) skill
+says how to set it. The message is a question, so
+`state=open&question=true` lists it, and `waiting` is `true` until you
+reply. It is often only a `body`, with no `summary` and an empty
+`prompt`:
 
 ```json
 {

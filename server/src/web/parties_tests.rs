@@ -1,7 +1,7 @@
 //! How the pages show who an exchange is from and to: a picture, or
 //! initials in its place, and a display name with the handle beside it.
 
-use crate::app::testing::{TestApp, decide, request};
+use crate::app::testing::{TestApp, decide, individual, request};
 use crate::identities::dimensions::testing::png;
 
 const HTML: (&str, &str) = ("accept", "text/html,application/xhtml+xml");
@@ -21,12 +21,6 @@ fn initials_come_from_the_first_two_words() {
     for (name, initials) in cases {
         assert_eq!(super::pages::initials(name), initials, "{name:?}");
     }
-}
-
-async fn individual(app: &TestApp, name: &str) -> String {
-    let token = app.issuer.token(&ulid::Ulid::generate().to_string());
-    request(app, "PUT", &format!("/@{name}"), &token, &[], "").await;
-    token
 }
 
 /// `@grafana`, named Grafana and pictured, and `@chris`, with neither,

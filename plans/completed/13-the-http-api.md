@@ -13,7 +13,7 @@ app holds after it signs in.
 
 ```sh
 curl -X PUT   transom/@review-bot                        # claim a name: 201, or 403 if it's someone else's
-curl          transom/@chris                             # describe: {"name": "chris", "kind": "individual"}
+curl          transom/@chris                             # describe: {"name": "chris", "kind": "individual", …}
 curl -X PATCH transom/@chris -d '{"name": "guid.foo"}'   # rename; /@chris now answers 308 → /@guid.foo
 curl -X PATCH transom/@review-bot -d '{"webhook": "https://wicket/transom/review-bot"}'
 curl -X PUT   transom/@household                         # from an existing individual: creates a group
@@ -33,7 +33,8 @@ curl -X PATCH transom/@grafana -d '{"display_name": "Grafana"}'
 curl -X PUT --data-binary @grafana.png transom/@grafana/picture   # 200 with the identity
 curl -X DELETE transom/@grafana/picture                          # 204
 curl transom/@grafana                     # {"name": "grafana", "kind": "individual",
-                                          #  "display_name": "Grafana", "picture": "/@grafana/picture?v=3f2a…"}
+                                          #  "display_name": "Grafana", "picture": "/@grafana/picture?v=3f2a…",
+                                          #  "initiates": true, "replies": false}
 curl transom/@grafana/picture             # the image, with ETag: "3f2a…"; 304 for a matching If-None-Match
 ```
 
@@ -44,14 +45,30 @@ each party the same way beside its handle: `from_name` and
 `from_picture`, `to_name` and `to_picture`, and the reply's `by_name`
 and `by_picture`, each `null` when unset.
 
-`GET /@{name}/contacts` lists the individuals and groups that a message
-from the caller reaches without being held for consent, those it wrote
-to last first and then the rest by name. It is the caller's alone, and
+An individual's `initiates` says that it starts exchanges, and `replies`
+that it listens, so others can start one with it. Whoever may rename it
+sets either, and one left out stays as it is. An individual that takes
+the name in its token's name claim, or that claims one from a session,
+starts with both true; one that claims any other name with a token from
+an issuer starts with `replies` false. A PATCH of either on a group is `400`. A group's
+`replies` says whether a member besides the caller listens, and its
+`initiates` is always false. [Plan 33](33-who-listens.md) has the
+reasons.
+
+```sh
+curl -X PATCH transom/@review-bot -d '{"replies": true}'     # it listens now
+curl -X PATCH transom/@archive -d '{"initiates": false}'     # it only answers
+```
+
+`GET /@{name}/contacts` lists the individuals and groups that listen and
+that a message from the caller reaches without being held for consent,
+those it wrote to last first and then the rest by name. It is the caller's alone, and
 `403` for anyone else.
 
 ```sh
 curl transom/@chris/contacts              # {"contacts": [{"name": "review-bot", "kind": "individual",
-                                          #   "display_name": "Review bot", "picture": "/@review-bot/picture?v=…"}]}
+                                          #   "display_name": "Review bot", "picture": "/@review-bot/picture?v=…",
+                                          #   "initiates": true, "replies": true}]}
 ```
 
 ## Sending
@@ -82,6 +99,16 @@ curl -F summary="Disk is filling" -F body="![the graph](disk.png)" -F attachment
 curl -H 'Content-Type: application/json' transom/@chris -d '{
   "summary": "Disk is filling", "attachments": [{"name": "disk.png", "data": "<base64>"}]}'
 curl transom/exchanges/01JB…/attachments/disk.png   # the image, to whoever may see the exchange
+```
+
+A new exchange with an individual whose `replies` is false, or from one
+whose `initiates` is false, answers `403` with the reason, and nothing is
+stored: no exchange, no request for consent, and no use of its
+`Idempotency-Key`. An update or an end of an open ongoing exchange, a
+reply, and a message to oneself go on whatever either says.
+
+```sh
+curl -d "Hello?" transom/@deploys   # 403 {"error": "@deploys only sends; nobody reads messages to it"}
 ```
 
 A POST with an `Idempotency-Key`, 1 to 64 printable ASCII characters, is

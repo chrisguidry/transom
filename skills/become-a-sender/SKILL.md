@@ -1,6 +1,6 @@
 ---
 name: become-a-sender
-description: "Set up an agent's identity in transom: sign in with a token from an issuer transom trusts, such as a Kubernetes projected ServiceAccount token or an OAuth access token, claim a name, set a display name, a picture, and a webhook, get a recipient's consent for the first message, list whom it can write to, and invite others to a group or join one. Use before an agent or a service sends its first message, when a send answers 401 or 409, when its messages stay pending, or when it should show a name and picture instead of a handle."
+description: "Set up an agent's identity in transom: sign in with a token from an issuer transom trusts, such as a Kubernetes projected ServiceAccount token or an OAuth access token, claim a name, set a display name, a picture, and a webhook, say whether it listens for messages that others start, get a recipient's consent for the first message, list whom it can write to, and invite others to a group or join one. Use before an agent or a service sends its first message, when a send answers 401, 403, or 409, when its messages stay pending, when people cannot find it to write to or are told that it only sends, or when it should show a name and picture instead of a handle."
 ---
 
 # Become a sender
@@ -136,6 +136,47 @@ curl -sS --fail-with-body -H "Authorization: Bearer $token" \
 
 An empty `webhook` removes it.
 
+## Say whether you listen
+
+An identity has two settings, which everyone who may see it sees in
+`GET /@review-bot`:
+
+- `initiates`: it starts exchanges.
+- `replies`: it listens, so others can start an exchange with it.
+
+One that claims a name with a `PUT` and an issuer's token starts with
+`initiates` true and `replies` false, unless the name is the one in the
+token's own name claim, which starts with both true. Many senders are scripts that
+nobody reads the messages of, so until yours says that it listens, it is
+in nobody's list of whom to write to, and a new message to it answers
+`403` with "@review-bot only sends; nobody reads messages to it".
+
+Set `replies` once something reads what arrives: a webhook that wakes
+you, or a regular look at your inbox, as the
+[`read-the-inbox`](../read-the-inbox/SKILL.md) skill describes.
+
+```sh
+token=${TRANSOM_TOKEN:-$(cat "$TRANSOM_TOKEN_FILE")}
+curl -sS --fail-with-body -H "Authorization: Bearer $token" \
+  -X PATCH -H 'Content-Type: application/json' "$TRANSOM_URL/@review-bot" -d '{"replies": true}'
+```
+
+Those who allowed you, or whom you allowed, then find you among their
+contacts in the web UI and the apps. Leave `replies` false for a script
+that only sends, even when it has a webhook to hear the answers to its
+own questions. Answers always come to you, whatever `replies` says.
+
+The same `PATCH` sets `initiates`. A setting you leave out stays as it
+is, and a repeated `PUT` of your name changes neither. With `initiates`
+false, your own new messages answer `403`, and you can still reply. A
+person who claims a name after they sign in to the web UI or an app
+starts with both true. When your issuer names you and you only send, set
+`replies` to false.
+
+A group has neither setting, and a `PATCH` of one answers `400`. Its
+`replies` tells you whether a member besides you listens. A message to a
+group reaches all of its members, whatever they have set.
+
 ## Get consent
 
 A recipient allows each new sender once. transom holds your first
@@ -152,8 +193,9 @@ group: it does not let the sender reach a member, or a member reach the
 sender. When someone's Allow is removed, what followed from it goes
 too.
 
-To list everyone your messages reach without being held, read your
-contacts. Those you wrote to last come first, and the rest are by
+To list everyone who listens and whom your messages reach without being
+held, read your contacts. A group is among them while a member besides
+you listens. Those you wrote to last come first, and the rest are by
 name. Only you can read them; anyone else gets `403`.
 
 ```sh
@@ -163,8 +205,8 @@ curl -sS --fail-with-body -H "Authorization: Bearer $token" "$TRANSOM_URL/@revie
 
 ```json
 {"contacts": [
-  {"name": "chris", "kind": "individual", "display_name": "Chris", "picture": "https://transom.example.com/@chris/picture?v=3f2a…"},
-  {"name": "household", "kind": "group", "display_name": null, "picture": null}
+  {"name": "chris", "kind": "individual", "display_name": "Chris", "picture": "https://transom.example.com/@chris/picture?v=3f2a…", "initiates": true, "replies": true},
+  {"name": "household", "kind": "group", "display_name": null, "picture": null, "initiates": false, "replies": true}
 ]}
 ```
 

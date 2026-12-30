@@ -154,8 +154,9 @@ impl ServerHandler for Tools {
              waiting, ask without wait and keep the exchange's url: transom posts the reply to \
              your identity's webhook with that url, so whatever wakes you can match it. A \
              situation that lasts, such as an outage or planned maintenance, is a notify with \
-             ongoing: true until it ends; going_on lists the ones happening now. Whoever you may \
-             write to can start a message to you too: inbox finds it, and reply answers it.",
+             ongoing: true until it ends; going_on lists the ones happening now. If your \
+             identity's replies is true, whoever you may write to can start a message to you \
+             too: inbox finds it, and reply answers it.",
         )
     }
 }

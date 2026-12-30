@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::{Session, mcp, pair};
-use crate::app::testing::request;
+use crate::app::testing::{agent, request};
 
 #[tokio::test]
 async fn a_client_carries_on_at_another_server() {
@@ -51,6 +51,18 @@ async fn asks_and_returns_at_once() {
         (exchange["state"].as_str(), exchange["question"].as_bool()),
         (Some("open"), Some(true))
     );
+}
+
+#[tokio::test]
+async fn asking_or_telling_one_that_only_sends_says_why_not() {
+    let (app, session, _) = pair().await;
+    agent(&app, "deploys").await;
+    let message = json!({ "to": "@deploys", "summary": "Deploy?", "choices": ["Yes"] });
+    for tool in ["ask", "notify"] {
+        let refused = session.call(tool, message.clone()).await;
+        let reason = json!("@deploys only sends; nobody reads messages to it");
+        assert_eq!(refused, (reason, true), "{tool}");
+    }
 }
 
 #[tokio::test]

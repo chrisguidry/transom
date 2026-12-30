@@ -11,6 +11,7 @@ mod feed;
 mod idempotency;
 mod joining;
 mod legs;
+mod listening;
 mod listing;
 mod marking;
 mod ongoing;
@@ -26,16 +27,8 @@ mod waiting;
 use axum::http::StatusCode;
 use serde_json::Value;
 
-pub(super) use crate::app::testing::decide;
 use crate::app::testing::{TestApp, request};
-
-/// Signs in a new individual named `name` and returns its token.
-pub(super) async fn individual(app: &TestApp, name: &str) -> String {
-    let token = app.issuer.token(&ulid::Ulid::generate().to_string());
-    let (status, _, _) = request(app, "PUT", &format!("/@{name}"), &token, &[], "").await;
-    assert_eq!(status, StatusCode::CREATED);
-    token
-}
+pub(super) use crate::app::testing::{decide, individual};
 
 /// Sends `body` with `headers` from `token` to `to`, and returns the status
 /// and the exchange as JSON.

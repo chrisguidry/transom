@@ -224,6 +224,10 @@ Read the exchange's `state`:
   asking them to allow you. The `become-a-sender` skill covers consent.
 - `declined`: the recipient declined you as a sender.
 
-A `404` means no one has that name. A `400` says which field is
+A `404` means no one has that name. A `403` means that the recipient
+only sends and reads no messages, or that you start no exchanges; the
+answer says which, and nothing was sent. The
+[`become-a-sender`](../become-a-sender/SKILL.md) skill covers both
+settings. A `400` says which field is
 wrong. A `401` means the token is missing, expired, or from an issuer
 that transom does not trust.

@@ -206,15 +206,15 @@ fun ExchangeScreen(
 
 /**
  * New message, which calls [onWrite] with [name], whoever is at the other end of the exchange, when
- * the person can write to them. The phone asks the server again about someone it does not know,
- * whom the person may have allowed a moment ago.
+ * the person can write to them. The contacts the phone keeps say so at once, also offline, and each
+ * time the page opens it asks the server again: the person may have allowed them a moment ago, or
+ * they may have stopped listening.
  */
 @Composable
 private fun Write(account: Account, name: String, onWrite: (String) -> Unit) {
     val contacts by account.contacts.all.collectAsStateWithLifecycle(null)
-    val known = contacts?.any { it.name == name }
-    LaunchedEffect(account, known) { if (known == false) account.contacts.refresh() }
-    if (known == true) {
+    LaunchedEffect(account, name) { account.contacts.refresh() }
+    if (contacts?.any { it.name == name } == true) {
         val label = stringResource(R.string.new_message_to_whom, name)
         ActionButton(
             stringResource(R.string.new_message),

@@ -167,8 +167,9 @@ form.addEventListener("htmx:afterRequest", (event) => {
 });
 
 // Why a message was not sent, and the field that can be changed for it.
-// The server names a name it cannot use with 400 or 404. A proxy in front
-// of transom may answer with a page of its own, and Send tries again.
+// The server names a name it cannot use with 400 or 404, and refuses one
+// that does not listen with 403. A proxy in front of transom may answer
+// with a page of its own, and Send tries again.
 function refusal(xhr) {
   if (xhr.status === 0) return [send, "Not sent yet: transom cannot be reached. Send again?"];
   let reason;
@@ -180,7 +181,7 @@ function refusal(xhr) {
   if (!reason || xhr.status >= 500) {
     return [send, `Not sent yet: the server answered ${xhr.status}. Send again?`];
   }
-  return [xhr.status === 400 || xhr.status === 404 ? to : message, `Not sent: ${reason}`];
+  return [[400, 403, 404].includes(xhr.status) ? to : message, `Not sent: ${reason}`];
 }
 
 // Going back to this page after a send shows the page as it was, with a

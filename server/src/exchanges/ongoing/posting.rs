@@ -3,7 +3,8 @@
 //! implementation. A send whose key names an open or held ongoing
 //! exchange from the same sender to the same recipient updates or ends it,
 //! whatever else the send says; `ongoing: true` starts one otherwise; and
-//! any other send is a message as before.
+//! any other send is a message as before. The last two are new exchanges,
+//! which both parties' settings may refuse.
 
 use axum::http::StatusCode;
 
@@ -17,6 +18,7 @@ use crate::exchanges::idempotency::{self, Claim, Key};
 use crate::exchanges::message::{Disposition, Message};
 use crate::exchanges::records::{self, Exchange, State};
 use crate::exchanges::{consent, sending, visible};
+use crate::identities::listening::check_start;
 use crate::identities::records::Identity;
 use crate::metrics::Via;
 
@@ -113,10 +115,14 @@ pub(crate) async fn post(
                     "an end names the exchange it ends by its key or its URL",
                 ));
             }
-            None if !situation.is_ongoing() => {
-                plain(app, sending, fields.clone(), attachments.clone()).await?
+            None => {
+                check_start(sending.sender, sending.recipient)?;
+                if situation.is_ongoing() {
+                    start(app, sending, &fields, &attachments, &attached).await?
+                } else {
+                    plain(app, sending, fields.clone(), attachments.clone()).await?
+                }
             }
-            None => start(app, sending, &fields, &attachments, &attached).await?,
         };
         if let Some(posted) = posted {
             return Ok(posted);

@@ -30,7 +30,14 @@ async fn a_new_token_claims_a_free_name() {
     assert_eq!(location(&headers), "/@review-bot");
     assert_eq!(
         body(&text),
-        json!({ "name": "review-bot", "kind": "individual", "display_name": null, "picture": null })
+        json!({
+            "name": "review-bot",
+            "kind": "individual",
+            "display_name": null,
+            "picture": null,
+            "initiates": true,
+            "replies": false,
+        })
     );
 }
 
@@ -60,7 +67,14 @@ async fn an_individual_claiming_a_free_name_creates_a_group() {
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(
         body(&text),
-        json!({ "name": "household", "kind": "group", "display_name": null, "picture": null })
+        json!({
+            "name": "household",
+            "kind": "group",
+            "display_name": null,
+            "picture": null,
+            "initiates": false,
+            "replies": false,
+        })
     );
 }
 
@@ -86,7 +100,14 @@ async fn a_first_request_signs_in_under_the_name_claim() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         body(&text),
-        json!({ "name": "chris", "kind": "individual", "display_name": null, "picture": null })
+        json!({
+            "name": "chris",
+            "kind": "individual",
+            "display_name": null,
+            "picture": null,
+            "initiates": true,
+            "replies": true,
+        })
     );
 }
 
@@ -229,7 +250,14 @@ async fn a_member_may_rename_its_group() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         body(&text),
-        json!({ "name": "family", "kind": "group", "display_name": null, "picture": null })
+        json!({
+            "name": "family",
+            "kind": "group",
+            "display_name": null,
+            "picture": null,
+            "initiates": false,
+            "replies": false,
+        })
     );
 }
 

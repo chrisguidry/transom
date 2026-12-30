@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::devices::{PHONE, phone};
 use super::gateway::Gateway;
 use super::{Browser, JSON, Pair, PushService, devices, individual};
-use crate::app::testing::{TestApp, decide, request};
+use crate::app::testing::{TestApp, decide, person, request};
 use crate::exchanges::records::now;
 use crate::push::{deliver_due, wake_due};
 use crate::signin::SESSION_PREFIX;
@@ -81,8 +81,7 @@ impl Session {
 /// `@review-bot`, and `@chris`, who allowed it, on `app`.
 async fn chris(app: TestApp) -> (Pair, String) {
     let subject = ulid::Ulid::generate().to_string();
-    let chris = app.issuer.token(&subject);
-    request(&app, "PUT", "/@chris", &chris, &[], "").await;
+    let chris = person(&app, &subject, "chris").await;
     let bot = individual(&app, "review-bot").await;
     request(&app, "POST", "/@chris", &bot, &[], "hello").await;
     decide(&app, &chris, "chris", "allow").await;

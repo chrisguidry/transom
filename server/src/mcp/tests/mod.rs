@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use crate::app::App;
-use crate::app::testing::{TestApp, decide, request};
+use crate::app::testing::{TestApp, decide, individual};
 
 mod exchanges;
 mod groups;
@@ -112,12 +112,6 @@ impl Session {
             result["isError"] == true,
         )
     }
-}
-
-async fn individual(app: &TestApp, name: &str) -> String {
-    let token = app.issuer.token(&ulid::Ulid::generate().to_string());
-    request(app, "PUT", &format!("/@{name}"), &token, &[], "").await;
-    token
 }
 
 /// `@review-bot`, asking over MCP, and `@chris`, who has allowed it.

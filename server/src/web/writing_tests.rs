@@ -4,18 +4,12 @@
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-use crate::app::testing::{TestApp, decide, request};
+use crate::app::testing::{TestApp, decide, individual, request};
 use crate::identities::dimensions::testing::png;
 
 const HTML: (&str, &str) = ("accept", "text/html,application/xhtml+xml");
 const JSON: (&str, &str) = ("content-type", "application/json");
 const FORM: (&str, &str) = ("content-type", "application/x-www-form-urlencoded");
-
-async fn individual(app: &TestApp, name: &str) -> String {
-    let token = app.issuer.token(&ulid::Ulid::generate().to_string());
-    request(app, "PUT", &format!("/@{name}"), &token, &[], "").await;
-    token
-}
 
 async fn page(app: &TestApp, path: &str, token: &str) -> String {
     let (status, _, page) = request(app, "GET", path, token, &[HTML], "").await;
@@ -163,6 +157,23 @@ async fn an_exchange_with_someone_the_viewer_cannot_write_to_opens_none() {
         let page = page(&app, path, &chris).await;
         assert!(!page.contains("New message"), "{path}: {page}");
     }
+}
+
+#[tokio::test]
+async fn an_exchange_from_one_that_only_sends_opens_none() {
+    let Three {
+        app,
+        chris,
+        bot,
+        received,
+        ..
+    } = three().await;
+    let only_sends = r#"{"replies": false}"#;
+    request(&app, "PATCH", "/@review-bot", &bot, &[JSON], only_sends).await;
+    let exchange = page(&app, &received, &chris).await;
+    let new = page(&app, "/new", &chris).await;
+    assert!(!exchange.contains("New message"), "{exchange}");
+    assert!(!new.contains("review-bot"), "{new}");
 }
 
 /// The path of the one request that `@transom` has open with `@chris`.

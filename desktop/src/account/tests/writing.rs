@@ -183,6 +183,26 @@ async fn a_refused_message_stands_until_it_is_changed() {
 }
 
 #[tokio::test]
+async fn a_message_to_one_that_only_sends_is_kept_with_the_servers_reason() {
+    let mut app = App::signed_in().await;
+    let (server, alice) = (&app.pair.server, &app.pair.alice);
+    let only_sends = json!({ "replies": false });
+    server
+        .call(Method::PATCH, "/@alice", alice, only_sends)
+        .await;
+    let message = question("alice");
+    app.write(&message);
+    let refused = app.refused().await;
+    assert_eq!(
+        (refused.body, refused.refused.as_deref()),
+        (
+            message.body,
+            Some("@alice only sends; nobody reads messages to it")
+        )
+    );
+}
+
+#[tokio::test]
 async fn a_refused_message_can_be_dropped() {
     let mut app = App::signed_in().await;
     app.write(&question("carol"));

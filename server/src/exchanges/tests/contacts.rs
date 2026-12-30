@@ -5,7 +5,7 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use super::{JSON, decide, household, individual, pair, send};
-use crate::app::testing::{TestApp, request};
+use crate::app::testing::{TestApp, agent, request};
 
 async fn contacts(app: &TestApp, token: &str, name: &str) -> (StatusCode, Value) {
     let path = format!("/@{name}/contacts");
@@ -28,6 +28,25 @@ async fn names(app: &TestApp, token: &str, name: &str) -> Vec<String> {
         .collect()
 }
 
+/// `@household` with both `@chris` and `@spouse` in it.
+async fn both_at_home() -> (TestApp, String, String) {
+    let (app, chris, spouse) = household().await;
+    let invitation = "/@household/members/@spouse";
+    request(&app, "PUT", invitation, &chris, &[], "").await;
+    decide(&app, &spouse, "spouse", "join").await;
+    (app, chris, spouse)
+}
+
+/// Changes `@{name}` as `change` says.
+async fn set(app: &TestApp, token: &str, name: &str, change: &str) {
+    let path = format!("/@{name}");
+    let (status, _, text) = request(app, "PATCH", &path, token, &[JSON], change.to_owned()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+}
+
+const LISTENS: &str = r#"{"replies": true}"#;
+const ONLY_SENDS: &str = r#"{"replies": false}"#;
+
 /// Signs in an individual named `name` that `@{to}`, as `token`, allows.
 async fn allowed(app: &TestApp, name: &str, token: &str, to: &str) -> String {
     let sender = individual(app, name).await;
@@ -38,7 +57,7 @@ async fn allowed(app: &TestApp, name: &str, token: &str, to: &str) -> String {
 
 #[tokio::test]
 async fn describes_each_as_its_identity_does() {
-    let (app, chris, _) = household().await;
+    let (app, chris, _) = both_at_home().await;
     let bot = allowed(&app, "review-bot", &chris, "chris").await;
     let named = r#"{"display_name": "Review bot"}"#;
     request(&app, "PATCH", "/@review-bot", &bot, &[JSON], named).await;
@@ -46,12 +65,21 @@ async fn describes_each_as_its_identity_does() {
     assert_eq!(
         answer,
         json!({ "contacts": [
-            { "name": "household", "kind": "group", "display_name": null, "picture": null },
+            {
+                "name": "household",
+                "kind": "group",
+                "display_name": null,
+                "picture": null,
+                "initiates": false,
+                "replies": true,
+            },
             {
                 "name": "review-bot",
                 "kind": "individual",
                 "display_name": "Review bot",
                 "picture": null,
+                "initiates": true,
+                "replies": true,
             },
         ] })
     );
@@ -59,7 +87,7 @@ async fn describes_each_as_its_identity_does() {
 
 #[tokio::test]
 async fn those_written_to_last_come_first_and_the_rest_by_name() {
-    let (app, chris, _) = household().await;
+    let (app, chris, _) = both_at_home().await;
     for name in ["zebra", "deploy-bot", "alerts"] {
         allowed(&app, name, &chris, "chris").await;
     }
@@ -94,6 +122,33 @@ async fn leaves_out_someone_allowed_who_declined_the_caller() {
     send(&app, &bot, "/@chris", &[], "hello").await;
     decide(&app, &chris, "chris", "allow").await;
     assert_eq!(names(&app, &chris, "chris").await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn one_that_only_sends_is_listed_once_it_listens() {
+    let app = TestApp::new().await;
+    let chris = individual(&app, "chris").await;
+    let deploys = agent(&app, "deploys").await;
+    send(&app, &deploys, "/@chris", &[], "Deployed").await;
+    decide(&app, &chris, "chris", "allow").await;
+    let before = names(&app, &chris, "chris").await;
+    set(&app, &deploys, "deploys", LISTENS).await;
+    let listening = names(&app, &chris, "chris").await;
+    send(&app, &chris, "/@deploys", &[], "Again, please").await;
+    set(&app, &deploys, "deploys", ONLY_SENDS).await;
+    let after = names(&app, &chris, "chris").await;
+    assert_eq!(
+        [before, listening, after],
+        [vec![], vec!["deploys".to_owned()], vec![]]
+    );
+}
+
+#[tokio::test]
+async fn a_group_is_listed_while_another_member_listens() {
+    let (app, chris, spouse) = both_at_home().await;
+    set(&app, &spouse, "spouse", ONLY_SENDS).await;
+    assert_eq!(names(&app, &chris, "chris").await, Vec::<String>::new());
+    assert_eq!(names(&app, &spouse, "spouse").await, ["household"]);
 }
 
 #[tokio::test]

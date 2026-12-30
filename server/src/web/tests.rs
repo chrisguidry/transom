@@ -2,16 +2,10 @@
 
 use axum::http::StatusCode;
 
-use crate::app::testing::{TestApp, decide, request};
+use crate::app::testing::{TestApp, decide, individual, request};
 
 const HTML: (&str, &str) = ("accept", "text/html,application/xhtml+xml");
 const JSON: (&str, &str) = ("content-type", "application/json");
-
-async fn individual(app: &TestApp, name: &str) -> String {
-    let token = app.issuer.token(&ulid::Ulid::generate().to_string());
-    request(app, "PUT", &format!("/@{name}"), &token, &[], "").await;
-    token
-}
 
 /// `@chris`, and an exchange from `@review-bot` that `@chris` allowed.
 async fn with_a_question(body: &str) -> (TestApp, String, String, String) {

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::dimensions::testing::png;
-use crate::app::testing::{TestApp, request};
+use crate::app::testing::{TestApp, individual, request};
 
 /// Sends a request with a binary body as `token`, and returns the status,
 /// the headers, and the body's bytes, which a picture's are.
@@ -34,12 +34,6 @@ async fn fetch(
     let headers = response.headers().clone();
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     (status, headers, bytes.to_vec())
-}
-
-async fn individual(app: &TestApp, name: &str) -> String {
-    let token = app.issuer.token(&ulid::Ulid::generate().to_string());
-    request(app, "PUT", &format!("/@{name}"), &token, &[], "").await;
-    token
 }
 
 #[tokio::test]

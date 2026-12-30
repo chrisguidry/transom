@@ -12,7 +12,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 
 use super::signing::{base, content_digest};
-use crate::app::testing::{TestApp, request};
+use crate::app::testing::{TestApp, agent, individual, request};
 pub(super) fn now() -> i64 {
     jiff::Timestamp::now().as_millisecond()
 }
@@ -56,12 +56,6 @@ impl Receiver {
 }
 
 pub(super) const JSON: (&str, &str) = ("content-type", "application/json");
-
-async fn individual(app: &TestApp, name: &str) -> String {
-    let token = app.issuer.token(&ulid::Ulid::generate().to_string());
-    request(app, "PUT", &format!("/@{name}"), &token, &[], "").await;
-    token
-}
 
 async fn set_webhook(app: &TestApp, token: &str, name: &str, url: &str) -> StatusCode {
     let body = json!({ "webhook": url }).to_string();
@@ -191,6 +185,30 @@ async fn a_sender_learns_its_exchange_ended() {
         .map(|body| body["event"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(events, ["received", "ended"]);
+}
+
+/// A relay takes no messages, and its webhook is there for the answers to
+/// its own questions.
+#[tokio::test]
+async fn one_that_only_sends_is_woken_by_its_answers() {
+    let app = TestApp::new().await;
+    let receiver = Receiver::start().await;
+    let relay = agent(&app, "alert-relay").await;
+    set_webhook(&app, &relay, "alert-relay", &receiver.url).await;
+    let chris = individual(&app, "chris").await;
+    let prompt = [("prompt", "")];
+    let (_, _, sent) = request(&app, "POST", "/@chris", &relay, &prompt, "Restart?").await;
+    crate::app::testing::decide(&app, &chris, "chris", "allow").await;
+    let sent: Value = serde_json::from_str(&sent).unwrap();
+    let reply = format!("/exchanges/{}/reply", sent["id"].as_str().unwrap());
+    request(&app, "PUT", &reply, &chris, &[], "yes").await;
+    super::deliver_due(&app.app, now()).await.unwrap();
+    let bodies = receiver.bodies();
+    let ended = bodies.last().unwrap();
+    assert_eq!(
+        (&ended["event"], &ended["exchange"]["reply"]["text"]),
+        (&json!("ended"), &json!("yes"))
+    );
 }
 
 #[tokio::test]

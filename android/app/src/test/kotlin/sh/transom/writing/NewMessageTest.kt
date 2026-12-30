@@ -13,6 +13,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -31,9 +32,11 @@ import sh.transom.signin.app
 import sh.transom.signin.awaitHeading
 import sh.transom.signin.awaitMain
 import sh.transom.signin.awaitText
+import sh.transom.sync.Client
 import sh.transom.testserver.NOWHERE
 import sh.transom.testserver.TestServer
 import sh.transom.testserver.accept
+import sh.transom.testserver.call
 import sh.transom.testserver.portray
 import sh.transom.testserver.send
 import sh.transom.theme.typed
@@ -290,6 +293,40 @@ class NewMessageTest {
         activity = launched.signedIn(server, "bob")
         compose.awaitText("To Review bot", substring = true)
         compose.onNodeWithText("To Review bot", substring = true).performClick()
+        compose.awaitText("New message")
+    }
+
+    /** The names of the contacts the phone keeps. */
+    private fun kept(): List<String> = runBlocking {
+        app.database.contacts().all().first().map { it.name }
+    }
+
+    @Test
+    fun anExchangeOffersNoneOnceItsOtherPartyStopsListening() {
+        server.send(bot, "bob", """{"summary": "Reviewed"}""")
+        activity = launched.signedIn(server, "bob")
+        compose.awaitText("Reviewed")
+        compose.awaitMain { kept() == listOf("review-bot") }
+        server.call("PATCH", "/@review-bot", bot, """{"replies": false}""")
+        compose.onNodeWithText("Reviewed").performClick()
+        compose.awaitHeading("Reviewed")
+        compose.awaitMain {
+            kept().isEmpty() &&
+                compose.onAllNodes(hasText("New message")).fetchSemanticsNodes().isEmpty()
+        }
+    }
+
+    @Test
+    fun anExchangeOffersOneToAKeptContactOffline() {
+        val id = server.send(bot, "bob", """{"summary": "Reviewed"}""")
+        runBlocking {
+            app.database.copies().save(Client(server.url, bob).exchange(id), "bob")
+            app.database.contacts().replace(listOf(Contact("review-bot", "Review bot", null)))
+        }
+        activity = launched.signedIn(Session(NOWHERE, bob, "bob"))
+        compose.awaitText("Reviewed")
+        compose.onNodeWithText("Reviewed").performClick()
+        compose.awaitHeading("Reviewed")
         compose.awaitText("New message")
     }
 

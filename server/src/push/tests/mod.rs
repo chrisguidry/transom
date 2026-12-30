@@ -25,7 +25,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 
 use super::encryption::decrypt;
-use crate::app::testing::{TestApp, decide, request};
+use crate::app::testing::{TestApp, decide, individual, request};
 
 const JSON: (&str, &str) = ("content-type", "application/json");
 
@@ -110,12 +110,6 @@ impl Browser {
     fn read(&self, body: &[u8]) -> Value {
         serde_json::from_slice(&decrypt(body, &self.private, &self.auth)).unwrap()
     }
-}
-
-async fn individual(app: &TestApp, name: &str) -> String {
-    let token = app.issuer.token(&ulid::Ulid::generate().to_string());
-    request(app, "PUT", &format!("/@{name}"), &token, &[], "").await;
-    token
 }
 
 /// `@review-bot`, and `@chris`, who allowed it, with no devices yet.

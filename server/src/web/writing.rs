@@ -45,14 +45,15 @@ pub(super) async fn new(
     verified: Verified,
 ) -> Result<Response, Failure> {
     let me = caller(&app, &verified).await?;
-    let contacts = contacts(&app, &me).await?;
+    let parties = contacts(&app, &me)
+        .await?
+        .iter()
+        .map(|contact| Party::described(&describe(&app, contact, true)))
+        .collect();
     page(&WritingPage {
         me: Some(me.name.clone()),
         to: handle(asked.to.as_deref().unwrap_or_default()),
-        contacts: contacts
-            .iter()
-            .map(|contact| Party::described(&describe(&app, contact)))
-            .collect(),
+        contacts: parties,
         reader: me.name,
     })
 }

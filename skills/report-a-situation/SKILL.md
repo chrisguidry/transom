@@ -254,5 +254,5 @@ older than a revision you have seen.
 | `200 {"applied": false}` | The update or end has an older `started` than the open situation, or the start belongs to an episode that already ended. |
 | `200 {"ended": false}` | An end found nothing open. |
 | `400` | `until` is not in the future, `ttl` and `until` came together, or `started` is in the future. An end that names neither a key nor a URL. `until` or `started` without `ongoing: true` and with no open situation under the key. A `for` on a choice of a message that is not ongoing. |
-| `403` | A `PATCH` of a message you did not send. |
+| `403` | A `PATCH` of a message you did not send. A start to someone who only sends, or by an identity whose `initiates` is false; updates and the end of an open situation still go through. |
 | `409` | A `PATCH` of a situation that already ended; an update or an end of an exchange that is not ongoing; or a reply that names a revision that is not the current one, or a choice that the current revision does not offer. |
