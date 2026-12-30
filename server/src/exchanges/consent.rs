@@ -1,7 +1,8 @@
 //! Consent, and the other exchanges `@transom` sends. A sender reaches a
 //! recipient only once the recipient allows it. Until then its messages
 //! are held as `pending`, and `@transom` asks the recipient, in an exchange
-//! of its own, to allow or decline the sender.
+//! of its own, to allow or decline the sender. Between two individuals one
+//! grant covers both directions: whoever allowed a sender can write to it.
 
 use redis::AsyncCommands;
 
@@ -13,7 +14,11 @@ use crate::identities::records::{self as identities, Identity, Kind, TRANSOM};
 
 /// Whether `sender` may send to `recipient` now: it is the recipient, or
 /// `@transom`, or a member of the group it sends to, or the recipient
-/// allowed it.
+/// allowed it, or both are individuals and the sender allowed the
+/// recipient, which asked to write to the sender then. That last is
+/// worked out here and never stored, so it goes when the grant does. A
+/// recipient that declined the sender is still asked, since its own answer
+/// says more than what followed from a grant it was given.
 pub(crate) async fn admits(app: &App, recipient: &Identity, sender: &str) -> Result<bool, Failure> {
     if sender == recipient.id || sender == TRANSOM {
         return Ok(true);
@@ -24,9 +29,14 @@ pub(crate) async fn admits(app: &App, recipient: &Identity, sender: &str) -> Res
         return Ok(true);
     }
     let mut connection = app.store.connection().await?;
-    Ok(connection
+    let (allowed, allows, declined): (bool, bool, bool) = redis::pipe()
         .sismember(app.store.key(&format!("accepts:{}", recipient.id)), sender)
-        .await?)
+        .sismember(app.store.key(&format!("accepts:{sender}")), &recipient.id)
+        .sismember(app.store.key(&format!("declined:{}", recipient.id)), sender)
+        .query_async(&mut connection)
+        .await?;
+    let answering = recipient.kind == Kind::Individual && allows && !declined;
+    Ok(allowed || answering)
 }
 
 fn choice(label: &str, id: &str) -> Choice {
@@ -60,6 +70,7 @@ async fn from_transom(
         replaces: None,
         repeats: 0,
         lasting: None,
+        news: false,
     };
     records::create(pipe, &app.store, &exchange);
     super::announcing(app, &exchange, pipe).await?;
@@ -194,22 +205,35 @@ pub(crate) async fn settle(app: &App, exchange: &Exchange, choice: &str) -> Resu
 }
 
 /// Allows or declines `sender` for `recipient`, releasing or declining
-/// every message held for it.
+/// every message held for it. One whose key a later message has, which
+/// reached the recipient by the reverse rule of [`admits`], ends as
+/// replaced and is never shown.
 async fn decide(app: &App, recipient: &str, sender: &str, allow: bool) -> Result<(), Failure> {
     let mut connection = app.store.connection().await?;
+    let accepts = app.store.key(&format!("accepts:{recipient}"));
+    let declined = app.store.key(&format!("declined:{recipient}"));
+    let mut deciding = redis::pipe();
+    deciding.atomic();
     if allow {
-        let () = connection
-            .sadd(app.store.key(&format!("accepts:{recipient}")), sender)
-            .await?;
+        deciding.sadd(accepts, sender).srem(declined, sender);
+    } else {
+        deciding.sadd(declined, sender);
     }
-    let () = connection
-        .hdel(app.store.key(&format!("consent:{recipient}")), sender)
-        .await?;
+    deciding.hdel(app.store.key(&format!("consent:{recipient}")), sender);
+    let () = deciding.query_async(&mut connection).await?;
     let held_key = app.store.key(&format!("held:{recipient}:{sender}"));
     let held: Vec<String> = connection.lrange(&held_key, 0, -1).await?;
     let () = connection.del(&held_key).await?;
-    let to = if allow { State::Open } else { State::Declined };
     for id in held {
+        let to = match records::load(&app.store, &id).await? {
+            _ if !allow => State::Declined,
+            Found::Exchange(held)
+                if held.lasting.is_none() && super::replacing::superseded(app, &held).await? =>
+            {
+                State::Replaced
+            }
+            _ => State::Open,
+        };
         let (moved, _) = changes::transition(&app.store, &id, &[State::Pending], to).await?;
         if let (true, Found::Exchange(mut exchange)) =
             (moved, records::load(&app.store, &id).await?)
@@ -224,7 +248,7 @@ async fn decide(app: &App, recipient: &str, sender: &str, allow: bool) -> Result
             }
             let mut pipe = redis::pipe();
             pipe.atomic();
-            let replacing = super::replacing::replace(app, &mut exchange, &mut pipe).await?;
+            let replacing = super::replacing::release(app, &mut exchange, &mut pipe).await?;
             super::announcing(app, &exchange, &mut pipe).await?;
             super::replacing::write(app, &mut exchange, &pipe, replacing).await?;
         }

@@ -11,6 +11,7 @@ mod lost;
 mod ongoing;
 mod session;
 mod showing;
+mod writing;
 
 use std::sync::Arc;
 use std::time::Duration;

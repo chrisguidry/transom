@@ -4,8 +4,10 @@
 //! the exchange closes, is read on any device, or leaves the inbox. An
 //! ongoing exchange's notification follows its revisions: one that the
 //! server says sounded posts it again, and any other only redraws a
-//! notification that still shows, as does its end.
+//! notification that still shows, as does its end. What this person asked
+//! has one once someone answers, until they read the answer.
 
+mod answered;
 pub mod freedesktop;
 mod posted;
 
@@ -72,7 +74,7 @@ pub struct Notification {
     /// What the notification is about: an exchange's id, `lost:` and
     /// the id for an answer that was not used, or `SIGNED_OUT`.
     pub tag: String,
-    /// The sender.
+    /// The sender, or who replied.
     pub title: String,
     /// The summary, and the start of the body under it.
     pub summary: String,
@@ -85,7 +87,7 @@ pub struct Notification {
     /// person dismissed, or the desktop closed, stays closed.
     pub redraw: bool,
     pub buttons: Vec<(Action, String)>,
-    /// The sender's picture, as the server gives its URL.
+    /// Their picture, as the server gives its URL.
     pub picture: Option<String>,
     /// A file holding that picture, once it has been fetched.
     pub icon: Option<std::path::PathBuf>,
@@ -246,13 +248,17 @@ pub fn lost(entry: &Entry, said: String) -> Notification {
 pub const SIGNED_OUT: &str = "signed-out";
 
 /// The notification that says the server ended the session, and how
-/// many replies queued here were dropped with it.
-pub fn signed_out(dropped: usize) -> Notification {
-    let body = match dropped {
-        0 => String::new(),
-        1 => "1 reply wasn't sent.".to_owned(),
-        dropped => format!("{dropped} replies weren't sent."),
+/// many `replies` and `messages` queued here were dropped with it.
+pub fn signed_out(replies: usize, messages: usize) -> Notification {
+    let dropped = |count: usize, one: &str, many: &str| match count {
+        0 => None,
+        1 => Some(format!("1 {one} wasn't sent.")),
+        count => Some(format!("{count} {many} weren't sent.")),
     };
+    let replies = dropped(replies, "reply", "replies");
+    let messages = dropped(messages, "message", "messages");
+    let body: Vec<String> = replies.into_iter().chain(messages).collect();
+    let body = body.join(" ");
     Notification {
         tag: SIGNED_OUT.to_owned(),
         title: "transom signed you out".to_owned(),

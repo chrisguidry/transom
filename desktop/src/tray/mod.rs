@@ -8,6 +8,7 @@ use std::future::Future;
 
 use crate::exchange::{Urgency, describe};
 use crate::inbox::{Entry, Inbox, Listing};
+use crate::writing::Message;
 
 /// The longest a question's line in the menu runs before it is cut.
 const LINE: usize = 60;
@@ -55,7 +56,7 @@ pub struct Menu {
     /// the inbox's order, with the choices this person may take now.
     pub ongoing: Vec<Question>,
     pub situations: Situations,
-    /// Answers made here that the server does not have yet, in words.
+    /// Answers and messages made here that the server does not have yet, in words.
     pub unsent: Vec<String>,
     pub unread: usize,
     pub notifications: bool,
@@ -63,10 +64,12 @@ pub struct Menu {
 }
 
 impl Menu {
-    /// The menu for `me`'s `entries`, sorted as `inbox`.
-    pub fn of(
+    /// The menu for `me`'s `entries`, sorted as `inbox`, and the
+    /// `messages` that are not sent.
+    pub fn of<'a>(
         me: &str,
         entries: &[Entry],
+        messages: impl Iterator<Item = &'a Message>,
         inbox: &Inbox,
         notifications: bool,
         connected: bool,
@@ -99,6 +102,10 @@ impl Menu {
                     describe::unsent(&entry.exchange, sending)
                 )))
             })
+            .chain(
+                messages
+                    .map(|message| cut(&format!("{}: {}", message.title(), message.standing()))),
+            )
             .collect();
         Self {
             me: Some(me.to_owned()),
@@ -254,6 +261,7 @@ mod tests {
         Menu::of(
             "@bob",
             entries,
+            std::iter::empty(),
             &Inbox::of("@bob", entries, now),
             true,
             true,
@@ -309,6 +317,15 @@ mod tests {
         assert!(!menu.attention());
         assert_eq!(menu.tooltip(), "transom: @bob");
         assert_eq!(menu.count(), "");
+    }
+
+    #[test]
+    fn an_unsent_message_is_said_with_whom_it_is_to() {
+        let message = Message::new("alice", "Lunch?", true).unwrap();
+        let inbox = Inbox::default();
+        let menu = Menu::of("@bob", &[], [&message].into_iter(), &inbox, true, true);
+        assert_eq!(menu.unsent, ["Lunch?: To @alice · Not sent yet"]);
+        assert!(!menu.attention());
     }
 
     #[test]

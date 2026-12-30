@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import sh.transom.delivery.CatchUpWorker
@@ -100,15 +101,17 @@ open class TransomApplication : Application(), Configuration.Provider {
     fun delivery(): Delivery = googlePlay.delivery(preferences.delivery)
 
     /**
-     * Begins what the app does once it is signed in: registering the phone as a device, and, when
-     * it delivers by the direct connection, the background connection, which follows the feed and
-     * posts the notifications. Each begins once however often this is called.
+     * Begins what the app does once it is signed in: registering the phone as a device, sending
+     * what was queued before the app last stopped, and, when it delivers by the direct connection,
+     * the background connection, which follows the feed and posts the notifications. Each begins
+     * once however often this is called.
      */
     fun signedIn() {
         val account = account() ?: return
         preferences.server = account.session.server
         SignedOutNotification(this).cancel()
         account.register()
+        account.background { account.send() }
         if (delivery() == Delivery.Connection) ConnectionService.start(this)
     }
 
@@ -177,7 +180,7 @@ open class TransomApplication : Application(), Configuration.Provider {
      * account learned. The session is forgotten first, so the background connection, the workers,
      * and the boot receiver start nothing more as it, and the sign-in screen says why. What was
      * queued is dropped with the account, and one notification says the app signed out and how many
-     * replies were never sent. A session already forgotten or replaced is left alone.
+     * replies and messages were never sent. A session already forgotten or replaced is left alone.
      */
     internal suspend fun endedBy(session: Session, code: String?) {
         val ended =
@@ -187,9 +190,11 @@ open class TransomApplication : Application(), Configuration.Provider {
                 account
             }
         preferences.server = session.server
-        val dropped = ended?.store?.database?.queue()?.replies()?.size ?: 0
+        val database = ended?.store?.database
+        val replies = database?.queue()?.replies()?.size ?: 0
+        val messages = database?.unsent()?.all()?.first()?.size ?: 0
         signedOut()
-        SignedOutNotification(this).show(dropped)
+        SignedOutNotification(this).show(replies, messages)
     }
 
     override val workManagerConfiguration: Configuration

@@ -9,10 +9,12 @@
 //!
 //! `requests` acts as the people around the app, `browser` does a
 //! browser's part of a sign-in, and `canned` answers as something in
-//! front of transom would.
+//! front of transom would. `failing` passes on what it is asked, but for
+//! the POSTs it fails for now.
 
 mod browser;
 pub mod canned;
+pub mod failing;
 mod requests;
 
 use std::io::{BufRead, BufReader};

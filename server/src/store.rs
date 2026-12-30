@@ -19,7 +19,9 @@ use prometheus_client::encoding::EncodeLabelSet;
 use prometheus_client::metrics::counter::Counter;
 use prometheus_client::metrics::family::Family;
 use prometheus_client::metrics::gauge::Gauge;
-use redis::aio::{ConnectionLike, ConnectionManager, ConnectionManagerConfig};
+use redis::aio::{
+    ConnectionLike, ConnectionManager, ConnectionManagerConfig, MultiplexedConnection,
+};
 use redis::{AsyncConnectionConfig, Cmd, Pipeline, RedisError, RedisFuture, Value};
 use tokio::sync::OnceCell;
 
@@ -166,14 +168,19 @@ impl Store {
     /// Checks that Redis answers, on a connection of its own, so a health
     /// check reports what a new request would find.
     pub(crate) async fn ping(&self) -> redis::RedisResult<()> {
+        let mut connection = self.own_connection().await?;
+        redis::cmd("PING").query_async(&mut connection).await
+    }
+
+    /// A connection that no one else sends commands on, which a `WATCH`
+    /// needs. It does not reconnect.
+    pub(crate) async fn own_connection(&self) -> redis::RedisResult<MultiplexedConnection> {
         let config = AsyncConnectionConfig::new()
             .set_connection_timeout(Some(REDIS_TIMEOUT))
             .set_response_timeout(Some(REDIS_TIMEOUT));
-        let mut connection = self
-            .client
+        self.client
             .get_multiplexed_async_connection_with_config(&config)
-            .await?;
-        redis::cmd("PING").query_async(&mut connection).await
+            .await
     }
 }
 

@@ -1,5 +1,5 @@
 //! An exchange and its legs: the whole exchange, the message, the reply,
-//! and each recipient's private read state.
+//! and each reader's private read state.
 
 use std::sync::Arc;
 
@@ -15,7 +15,7 @@ use super::changes::{self, Replying, exchange_channel};
 use super::reading::Replied;
 use super::records::{self, Exchange, Reply, State as ExchangeState};
 use super::waiting::{self, Step};
-use super::{is_recipient, reply_view, view, visible};
+use super::{has_read_state, is_recipient, reply_view, view, visible};
 use crate::app::{App, Failure};
 use crate::identities::caller;
 use crate::signin::Verified;
@@ -36,6 +36,10 @@ pub(super) async fn show(
         let role = crate::web::pages::Role {
             recipient: is_recipient(&app, &exchange, &viewer).await?,
             sender: exchange.sender == viewer,
+            told: exchange.sender == viewer && exchange.news,
+            write_to: super::contacts::reaches(&app, &viewer, &exchange)
+                .await?
+                .map(|other| format!("@{}", other.name)),
         };
         return crate::web::pages::exchange(
             &me.name,
@@ -365,14 +369,15 @@ pub(crate) async fn reply_as(
 }
 
 /// The identity named by `target` in `/exchanges/{id}/@{name}`, which must
-/// be the caller: read state is private to each recipient. Returns its id
-/// and the exchange.
+/// be the caller: read state is private to each recipient, and to the
+/// sender once someone else has replied. Returns its id, the exchange, and
+/// whether it has a read state on it now.
 async fn reader(
     app: &App,
     id: &str,
     target: &str,
     verified: &Verified,
-) -> Result<(String, Exchange), Failure> {
+) -> Result<(String, Exchange, bool), Failure> {
     let caller = caller(app, verified).await?;
     let name = target
         .strip_prefix('@')
@@ -380,17 +385,19 @@ async fn reader(
     if name != caller.name {
         return Err(Failure::new(
             StatusCode::FORBIDDEN,
-            "read state is private to each recipient",
+            "read state is private to each reader",
         ));
     }
     let exchange = visible(app, id, &caller.id).await?;
-    if !is_recipient(app, &exchange, &caller.id).await? {
-        return Err(Failure::new(
-            StatusCode::NOT_FOUND,
-            "only a recipient has read state",
-        ));
-    }
-    Ok((caller.id, exchange))
+    let has = has_read_state(app, &exchange, &caller.id).await?;
+    Ok((caller.id, exchange, has))
+}
+
+fn no_read_state() -> Failure {
+    Failure::new(
+        StatusCode::NOT_FOUND,
+        "only a recipient has read state, and the sender once someone else replies",
+    )
 }
 
 pub(super) async fn read_state(
@@ -398,7 +405,10 @@ pub(super) async fn read_state(
     Path((id, target)): Path<(String, String)>,
     verified: Verified,
 ) -> Outcome {
-    let (reader, _) = reader(&app, &id, &target, &verified).await?;
+    let (reader, _, has) = reader(&app, &id, &target, &verified).await?;
+    if !has {
+        return Err(no_read_state());
+    }
     let read = records::read_ids(&app.store, &reader).await?.contains(&id);
     Ok(Json(json!({ "read": read })).into_response())
 }
@@ -407,9 +417,15 @@ pub(super) async fn read_state(
 /// caller's feeds, and a read clears the notification on the caller's
 /// devices. A mark that changes nothing announces nothing, so a page that
 /// marks its exchange read each time it opens pushes only the first time.
+/// A sender may dismiss a notification of an answer that an update or a
+/// lapse has cleared, so its read of an exchange with no answer succeeds
+/// and changes nothing.
 async fn set_read(app: &App, id: &str, target: &str, verified: &Verified, read: bool) -> Outcome {
-    let (reader, exchange) = reader(app, id, target, verified).await?;
-    if records::set_read(&app.store, &reader, id, read).await? {
+    let (reader, exchange, has) = reader(app, id, target, verified).await?;
+    if !(has || read && exchange.sender == reader) {
+        return Err(no_read_state());
+    }
+    if has && records::set_read(&app.store, &reader, id, read).await? {
         changes::publish_read(&app.store, &reader, id).await?;
         if read {
             crate::push::read(app, &reader, &exchange).await?;

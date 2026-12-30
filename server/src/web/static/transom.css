@@ -165,6 +165,7 @@ ul.exchanges { list-style: none; padding: 0; margin: 0; border-top: 1px solid va
 .images { display: grid; gap: 0.75rem; margin: 0 0 1.5rem; }
 .links { padding-left: 1.1rem; }
 .reply { border-left: 3px solid var(--accent); padding: 0.25rem 0 0.25rem 1rem; margin: 1.5rem 0; }
+.reply .body { margin: 0.5rem 0; }
 .chosen { font-weight: 600; margin: 0.25rem 0; }
 /* A reply made here that the server does not have yet, and one that
    came after someone else's: the reply in the muted color under its
@@ -262,3 +263,38 @@ pre code { background: none; padding: 0; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 1.5rem 0; }
 .end-confirm { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
 button.danger { border-color: var(--fire); background: var(--fire); color: var(--accent-ink); }
+a.button.quiet { background: transparent; border-color: var(--rule); color: var(--muted); }
+a.button.quiet:hover { color: var(--accent); }
+.actions .button { padding: 0.45rem 0.9rem; }
+.note { color: var(--muted); font-size: 0.875rem; margin: 0; }
+.refusal, .sending .unsent { color: var(--fire); font-size: 0.875rem; margin: 0; }
+.page-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin: 0.25rem 0 1rem; }
+.page-head h1 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.page-head .button { flex: none; }
+/* New message: whom it is to, with the contacts under the name as it is
+   typed, what it says, and whether it asks. */
+.writing { display: grid; gap: 1.25rem; }
+.field { display: grid; gap: 0.35rem; }
+.field > label { font-weight: 600; }
+.field > p:empty { display: none; }
+.field [aria-invalid] { border-color: var(--fire); }
+.chosen-name { display: flex; align-items: center; gap: 0.75rem; }
+.chosen-picture:empty { display: none; }
+.chosen-picture { display: flex; }
+.contacts {
+  list-style: none; margin: 0; padding: 0; max-height: 19rem; overflow-y: auto;
+  border: 1px solid var(--rule); border-radius: 4px;
+}
+.contacts a {
+  display: flex; align-items: center; gap: 0.75rem; min-height: 44px;
+  padding: 0.4rem 0.6rem; color: inherit; text-decoration: none;
+}
+.contacts li + li a { border-top: 1px solid var(--rule); }
+.contacts a:hover { background: var(--soft); }
+.contacts a:focus-visible { outline-offset: -2px; }
+.contacts .avatar, .chosen-picture .avatar { width: 32px; height: 32px; font-size: 0.75rem; }
+.contacts .handle { color: var(--muted); }
+.kind { display: flex; gap: 1.5rem; border: none; margin: 0; padding: 0; }
+.kind label { display: inline-flex; align-items: center; gap: 0.5rem; min-height: 44px; cursor: pointer; }
+.kind input { width: 1.1rem; height: 1.1rem; margin: 0; accent-color: var(--accent); }
+.sending { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }

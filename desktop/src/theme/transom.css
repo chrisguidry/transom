@@ -12,7 +12,9 @@ headerbar { box-shadow: none; border-bottom: 1px solid var(--rule); }
   font-size: 0.85rem; font-weight: 600; color: var(--muted);
   letter-spacing: 0.04em; margin: 2rem 0 0.5rem;
 }
-link, .link { color: var(--accent); }
+/* GTK gives a label that holds a link the class `link`, so a rule for the
+   class would color the whole label. */
+link { color: var(--accent); }
 
 /* A list of rows between 1 px rules. */
 list.exchanges, list.devices { background: none; border-top: 1px solid var(--rule); }
@@ -83,6 +85,7 @@ list.exchanges > row:hover { background: var(--soft); }
 .images picture { border-radius: 4px; }
 .reply { border-left: 3px solid var(--accent); padding: 0.25rem 0 0.25rem 1rem; margin: 1.5rem 0; }
 .chosen { font-weight: 600; }
+.reply .body { margin: 0.25rem 0; }
 .description { font-size: 0.925rem; }
 
 /* A reply made here that the server does not have yet, and one that
@@ -94,6 +97,14 @@ list.exchanges > row:hover { background: var(--soft); }
 }
 .state.lost { color: var(--fire); }
 .entry-row .unsent, .entry-row .lost { font-style: italic; }
+
+/* New message: the contacts under the name, in a box of their own. */
+.field-label { font-weight: 600; }
+list.contacts { background: none; border: 1px solid var(--rule); border-radius: 4px; }
+list.contacts > row { padding: 0.4rem 0.6rem; border-radius: 0; background: none; }
+list.contacts > row:not(:first-child) { border-top: 1px solid var(--rule); }
+list.contacts > row:hover { background: var(--soft); }
+.entry-row .refused { color: var(--fire); font-style: normal; }
 
 /* Mark read waits for the pointer or the keyboard to reach its row. */
 .entry-row .mark-read { opacity: 0; }

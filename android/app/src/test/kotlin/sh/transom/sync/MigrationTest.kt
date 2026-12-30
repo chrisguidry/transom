@@ -15,6 +15,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import sh.transom.notifications.Notified
+import sh.transom.writing.Contact
 
 /** A phone that has the database of the version before opens it as this one. */
 @RunWith(RobolectricTestRunner::class)
@@ -43,7 +44,9 @@ class MigrationTest {
             for (query in schema.getValue("setupQueries").jsonArray) {
                 database.execSQL(query.jsonPrimitive.content)
             }
-            database.execSQL("INSERT INTO queued_replies VALUES ('asked', 'hold', NULL, 'token')")
+            database.execSQL(
+                "INSERT INTO queued_replies (exchange, choice, token) VALUES ('asked', 'hold', 'token')",
+            )
             more.forEach(database::execSQL)
             database.version = version
         }
@@ -79,6 +82,31 @@ class MigrationTest {
             database.notified().find("asked"),
         )
         assertEquals(listOf<Int?>(null), database.queue().replies().map { it.revision })
+        database.close()
+    }
+
+    @Test
+    fun version5KeepsWhatItQueuedAndNotifiesOfAnswersFromNowOn() = runBlocking {
+        databaseOf(
+            5,
+            "INSERT INTO notified (exchange, repeats) VALUES ('asked', 2)",
+            "INSERT INTO notifying VALUES (0, 7)",
+        )
+        val database = SyncDatabase.open(context)
+        val since = List(2) { database.notified().since(100L + it) }
+        val outbox = Outbox(Store(database)) {}
+        val key = outbox.write("review-bot", "What changed?", asks = true)
+        database.contacts().replace(listOf(Contact("review-bot", "Review bot", null)))
+        val unsent = Store(database).unsent(key).first()
+        assertEquals(
+            listOf(7L to 100L, 7L to 100L, "hold", Notified("asked", repeats = 2), "Review bot"),
+            since +
+                listOf(
+                    database.queue().replies().single().choice,
+                    database.notified().find("asked"),
+                    unsent?.displayName,
+                ),
+        )
         database.close()
     }
 

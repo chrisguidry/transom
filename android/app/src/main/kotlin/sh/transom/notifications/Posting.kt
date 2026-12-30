@@ -24,6 +24,8 @@ import sh.transom.exchange.Urgency
 import sh.transom.exchange.disposition
 import sh.transom.exchange.howItEnded
 import sh.transom.exchange.notUsed
+import sh.transom.exchange.said
+import sh.transom.exchange.title
 import sh.transom.pictures.Badge
 import sh.transom.pictures.Pictures
 import sh.transom.pictures.avatar
@@ -55,6 +57,9 @@ internal enum class Alert {
  * notification shows the text with the image beside it. `BigPictureStyle` would show it larger, but
  * a notification has one style, and that one is no conversation: the sender's own settings in the
  * long-press menu, and its place in the shade's conversations, would go with it.
+ *
+ * An answer to what this person asked is a conversation with whoever answered, which is the same
+ * conversation as the messages they send.
  */
 internal class Posting(private val context: Context, private val client: Client) {
     private val markdown = notificationMarkdown(client::resolve)
@@ -65,6 +70,7 @@ internal class Posting(private val context: Context, private val client: Client)
 
     /** The notification [shown] makes, posted to alert as [alert] says, at [now]. */
     suspend fun notification(shown: Shown, alert: Alert, now: Instant): Notification {
+        if (shown is Shown.Answered) return answer(shown, alert)
         val exchange = shown.entry.exchange
         val urgency = exchange.message.urgency
         val badge = Badge.of(exchange.disposition)
@@ -93,29 +99,20 @@ internal class Posting(private val context: Context, private val client: Client)
         if (shown is Shown.Ended) exchange.howItEnded?.let { text.italicLine(it) }
         style.addMessage(text, exchange.updated.toEpochMilli(), sender)
         when (shown) {
-            is Shown.Asking,
-            is Shown.Ended -> {}
             is Shown.Sent -> style.addMessage(shown.said, now.toEpochMilli(), null as Person?)
             is Shown.Lost -> lost(style, shown)
+            else -> {}
         }
         val urgent = urgency == Urgency.URGENT
         val builder =
-            NotificationCompat.Builder(context, Channels.of(urgency, context))
+            conversation(exchange, urgency, sender, style, alert)
                 .setSmallIcon(smallIcon(exchange.fromPicture))
-                .setStyle(style)
-                .setShortcutId(sender.key)
                 .setCategory(
                     if (urgent) NotificationCompat.CATEGORY_ALARM
                     else NotificationCompat.CATEGORY_MESSAGE,
                 )
                 .setWhen(exchange.updated.toEpochMilli())
-                .setShowWhen(true)
-                .setOnlyAlertOnce(alert != Alert.AGAIN)
                 .setSilent(alert == Alert.QUIET || shown !is Shown.Asking)
-                .setAutoCancel(true)
-                .setAllowSystemGeneratedContextualActions(false)
-                .setContentIntent(open(exchange.id))
-                .setDeleteIntent(broadcast(NotificationReceiver.DISMISS, exchange.id))
         // An ongoing exchange's deadline is a lease that each update renews, so the notification
         // stays until the exchange ends rather than timing out while the situation goes on.
         exchange.expires
@@ -132,6 +129,58 @@ internal class Posting(private val context: Context, private val client: Client)
         if (shown is Shown.Asking) actions(builder, exchange)
         return builder.build()
     }
+
+    /**
+     * The notification of an answer to what this person asked: what they asked, by its title, from
+     * "Me", then what whoever answered said, the choice by its label and the text as Markdown. It
+     * alerts on the channel of the message it answers, except that an answer to an urgent one rings
+     * no alarm. It has no buttons, since there is nothing left to answer, and it outlives the
+     * question's deadline.
+     */
+    private suspend fun answer(shown: Shown.Answered, alert: Alert): Notification {
+        val exchange = shown.entry.exchange
+        val reply = shown.reply
+        val by = person(reply.by, reply.byName, reply.byPicture)
+        shortcut(by, looks = "${by.name}\n${reply.byPicture}\n")
+        val said = notificationText(reply.choice?.let { exchange.said(it, null) }, markdown, reply)
+        val style =
+            NotificationCompat.MessagingStyle(me)
+                .addMessage(
+                    exchange.message.title,
+                    exchange.updated.toEpochMilli(),
+                    null as Person?,
+                )
+                .addMessage(said, reply.at.toEpochMilli(), by)
+        val urgency = minOf(exchange.message.urgency, Urgency.HIGH)
+        return conversation(exchange, urgency, by, style, alert)
+            .setSmallIcon(smallIcon(reply.byPicture))
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setWhen(reply.at.toEpochMilli())
+            .setSilent(alert == Alert.QUIET)
+            .build()
+    }
+
+    /**
+     * What the notification of every [exchange] has: the conversation [with] someone that [style]
+     * holds, on the channel of [urgency], which opens the exchange when tapped and reads it when
+     * swiped away.
+     */
+    private fun conversation(
+        exchange: Exchange,
+        urgency: Urgency,
+        with: Person,
+        style: NotificationCompat.MessagingStyle,
+        alert: Alert,
+    ): NotificationCompat.Builder =
+        NotificationCompat.Builder(context, Channels.of(urgency, context))
+            .setStyle(style)
+            .setShortcutId(with.key)
+            .setShowWhen(true)
+            .setOnlyAlertOnce(alert != Alert.AGAIN)
+            .setAutoCancel(true)
+            .setAllowSystemGeneratedContextualActions(false)
+            .setContentIntent(open(exchange.id))
+            .setDeleteIntent(broadcast(NotificationReceiver.DISMISS, exchange.id))
 
     /**
      * The notification's buttons, three at most, since Android drops any after the third. Tapping

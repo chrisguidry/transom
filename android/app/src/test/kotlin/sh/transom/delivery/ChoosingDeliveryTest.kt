@@ -10,10 +10,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
-import sh.transom.notifications.BootReceiver
 import sh.transom.notifications.Connected
 import sh.transom.notifications.ConnectionService
 import sh.transom.notifications.await
+import sh.transom.notifications.boot
 import sh.transom.settings.Preferences
 import sh.transom.signin.Session
 import sh.transom.signin.app
@@ -70,7 +70,7 @@ class ChoosingDeliveryTest {
     fun theBootLeavesTheConnectionStoppedWithGooglePlay() {
         testApp.fcm(Push { "token-1" })
         app.sessions.keep(Session(server.url, bob, "bob"))
-        BootReceiver().onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED))
+        boot(Intent.ACTION_BOOT_COMPLETED)
         assertNull(shadowOf(app).nextStartedService)
     }
 

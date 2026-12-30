@@ -122,6 +122,7 @@ impl Tools {
             exchange: None,
             issuer,
             via: Via::Mcp,
+            once: None,
         };
         posting::post(&self.app, &sending, fields, attachments).await
     }

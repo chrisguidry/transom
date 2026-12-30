@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}New message · transom{% endblock %}
+{% block content %}
+{# writing.js narrows the list as a name is typed, says what the server
+   refused beside its field, and keeps the draft until it is sent. Without
+   it, each name in the list is a link to this page with the name filled
+   in. #}
+<section id="writing" data-me="{{ reader }}">
+  <h1>New message</h1>
+  <form class="writing" hx-post="/@" hx-swap="none" autocomplete="off">
+    <div class="field picker">
+      <label for="to">To</label>
+      <div class="chosen-name">
+        <span class="chosen-picture" aria-hidden="true"></span>
+        <input id="to" name="to" value="{{ to }}" placeholder="name" autocapitalize="none" spellcheck="false" enterkeyhint="next" aria-describedby="to-note to-refusal"{% if to.is_empty() %} autofocus{% endif %}>
+      </div>
+      {% if !contacts.is_empty() %}
+      <ul class="contacts" aria-label="Whom you can write to">
+        {% for contact in contacts %}
+        <li><a href="/new?to={{ contact.handle }}" data-name="{{ contact.bare() }}">
+          {% if let Some(picture) = contact.picture %}<img class="avatar" src="{{ picture }}" alt="">{% else %}<span class="avatar initials" aria-hidden="true">{{ contact.initials }}</span>{% endif %}
+          <span>{{ contact.name }}{% if contact.named %} <span class="handle">({{ contact.handle }})</span>{% endif %}</span>
+        </a></li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+      <p id="to-note" class="note" role="status"></p>
+      <p id="to-refusal" class="refusal" role="alert"></p>
+    </div>
+    <div class="field">
+      <label for="message">Message</label>
+      <textarea id="message" name="body" rows="7" aria-describedby="message-refusal"{% if !to.is_empty() %} autofocus{% endif %}></textarea>
+      <p id="message-refusal" class="refusal" role="alert"></p>
+    </div>
+    <fieldset class="kind">
+      <legend class="visually-hidden">Ask or just tell</legend>
+      <label><input type="radio" name="kind" value="ask" checked> Ask</label>
+      <label><input type="radio" name="kind" value="tell"> Just tell</label>
+    </fieldset>
+    <div class="sending">
+      <button type="submit" class="primary" disabled>Send</button>
+      <p class="unsent" role="alert"></p>
+      <noscript><p class="note">Sending needs JavaScript.</p></noscript>
+    </div>
+  </form>
+</section>
+<script type="module" src="/static/writing.js"></script>
+{% endblock %}

@@ -1,5 +1,5 @@
-//! Clearing notifications of many exchanges at once, and of an open
-//! notification that retention expires before deleting it.
+//! Clearing notifications of many exchanges at once, and of an exchange
+//! that retention expires or deletes while its notification may show.
 
 use serde_json::json;
 
@@ -8,7 +8,6 @@ use super::{KEEP_ENDED, devices, wakes};
 use crate::app::{App, Failure};
 use crate::exchanges::message::Urgency;
 use crate::exchanges::records::{self, Exchange, State};
-use crate::identities::records as identities;
 
 /// How many exchange ids one push carries. A push service takes at most
 /// 4096 bytes, and 100 ids of 26 characters each leave room for the rest
@@ -62,20 +61,24 @@ pub(crate) async fn read_many(
 }
 
 /// The identities that may still show a notification of `exchange`: while
-/// it is open, each recipient but its sender who has not read it. An end
-/// or a read has already cleared the notification everywhere else, and a
+/// it is open, each recipient but its sender who has not read it, and its
+/// sender while its reply is news the sender has not read. An end or a
+/// read has already cleared the notification everywhere else, and a
 /// browser never showed one of a very-low exchange.
 pub(crate) async fn showing(app: &App, exchange: &Exchange) -> Result<Vec<String>, Failure> {
-    if exchange.state != State::Open || exchange.message.urgency == Urgency::VeryLow {
+    if exchange.message.urgency == Urgency::VeryLow {
         return Ok(Vec::new());
     }
-    let mut to = vec![exchange.recipient.clone()];
-    to.extend(identities::members(&app.store, &exchange.recipient).await?);
+    let mut to = Vec::new();
+    if exchange.state == State::Open {
+        to = super::recipients(app, exchange).await?;
+    }
+    if exchange.news {
+        to.push(exchange.sender.clone());
+    }
     let mut showing = Vec::new();
     for identity in to {
-        if identity != exchange.sender
-            && !records::is_read(&app.store, &identity, &exchange.id).await?
-        {
+        if !records::is_read(&app.store, &identity, &exchange.id).await? {
             showing.push(identity);
         }
     }
@@ -83,7 +86,7 @@ pub(crate) async fn showing(app: &App, exchange: &Exchange) -> Result<Vec<String
 }
 
 /// Closes the browser notifications of `exchange`, which retention
-/// expired before deleting it, for each of `showing`. Its `Topic`
+/// expired before deleting it, or deleted, for each of `showing`. Its `Topic`
 /// replaces an arrival that a push service still holds for a browser
 /// that is offline.
 ///

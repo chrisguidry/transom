@@ -71,7 +71,7 @@ class StoreTest {
     @Test
     fun dropsWhatTheServerNoLongerLists() = runBlocking {
         copies.replace(listOf(exchange("kept"), exchange("left")))
-        copies.replace(listOf(exchange("kept")))
+        copies.replace(listOf(exchange("kept")), known = listOf("kept", "left"))
         assertEquals(listOf("kept"), ids(inbox().entries))
     }
 
@@ -113,7 +113,7 @@ class StoreTest {
     fun anExchangeTheServerNoLongerListsTakesItsUnusedReplyWithIt() = runBlocking {
         copies.replace(listOf(exchange("asked")))
         store.database.lost().put(LostReply("asked", "hold", null))
-        copies.replace(emptyList())
+        copies.replace(emptyList(), known = listOf("asked"))
         copies.replace(listOf(exchange("asked")))
         assertNull(inbox().entries.single().lost)
     }

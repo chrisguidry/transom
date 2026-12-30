@@ -8,7 +8,8 @@
 //! `announcements` is a queue (`queue.rs`) of `{id}:{revision}:{kind}`,
 //! each with the `actor` whose own webhook hears nothing of it. The kinds
 //! are `start`, `quiet` and `sounding` for updates, `end`, `reply`, `held`
-//! for a start that waits for consent, and `replaced` for an exchange that
+//! for a start that waits for consent, `unanswered` for an update or a
+//! lapse that cleared a reply its sender had not read, and `replaced` for an exchange that
 //! is not ongoing which a start replaced.
 
 use std::time::Duration;
@@ -139,9 +140,11 @@ async fn announce(
             (Revision::Ended, "ended", to)
         }
         "reply" => {
+            crate::push::replied(app, exchange, pipe).await?;
             let sender = (exchange.sender != actor).then(|| exchange.sender.clone());
             (Revision::Quiet, "replied", sender.into_iter().collect())
         }
+        "unanswered" => return crate::push::unanswered(app, exchange, pipe).await,
         "held" => {
             let recipient = identities::identity(&app.store, &exchange.recipient).await?;
             return super::super::consent::request(app, &recipient, exchange, pipe).await;

@@ -10,6 +10,7 @@ use std::sync::LazyLock;
 use redis::Script;
 
 use super::super::attachments::Attachment;
+use super::super::idempotency;
 use super::super::message::Message;
 use super::super::records::{self, State};
 use crate::app::{App, Failure};
@@ -66,6 +67,9 @@ pub(super) struct Change<'a> {
     /// The revision's attachments, which replace the stored ones, or
     /// `None` to keep those.
     pub(super) attachments: Option<&'a [Attachment]>,
+    /// The key under which to record what the script did, unless a send
+    /// with that key did something already.
+    pub(super) once: Option<&'a idempotency::Key>,
 }
 
 /// What the script did.
@@ -79,7 +83,8 @@ pub(super) enum Outcome {
     Ignored,
     /// A send renewed the lease before it ran out.
     Renewed,
-    /// The exchange is not what the caller read.
+    /// The exchange is not what the caller read, or an earlier send had
+    /// the same idempotency key.
     Stale,
 }
 
@@ -130,7 +135,9 @@ pub(super) async fn run(app: &App, change: &Change<'_>, now: i64) -> Result<Outc
             "1"
         } else {
             "0"
-        });
+        })
+        .arg(change.once.map_or("", idempotency::Key::name))
+        .arg(idempotency::KEPT);
     for attachment in change.attachments.unwrap_or_default() {
         invocation
             .arg(&attachment.name)
@@ -152,7 +159,7 @@ pub(super) async fn run(app: &App, change: &Change<'_>, now: i64) -> Result<Outc
 }
 
 /// The name of the index of `key` from `sender` to `recipient`.
-pub(super) fn index(sender: &str, recipient: &str, key: &str) -> String {
+pub(in crate::exchanges) fn index(sender: &str, recipient: &str, key: &str) -> String {
     format!("ongoing:{sender}:{recipient}:{key}")
 }
 

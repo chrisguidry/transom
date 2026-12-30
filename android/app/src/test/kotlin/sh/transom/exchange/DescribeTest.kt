@@ -89,6 +89,9 @@ class FirstLineTest(private val markdown: String, private val line: String) {
                 arrayOf<Any>("See [the run](https://ci/7) and `logs`.", "See the run and logs."),
                 arrayOf<Any>("<b>raw</b>", "<b>raw</b>"),
                 arrayOf<Any>("one  \ntwo", "one"),
+                arrayOf<Any>("```\n\nmake deploy\nmake test\n```", "make deploy"),
+                arrayOf<Any>("    make check\n\nThen wait.", "make check"),
+                arrayOf<Any>("```\n```\n\nDone.", "Done."),
                 arrayOf<Any>("", ""),
             )
     }

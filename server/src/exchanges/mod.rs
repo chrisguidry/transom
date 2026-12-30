@@ -2,11 +2,13 @@
 //! at `/exchanges/{id}`, and each of its legs has a URL of its own.
 
 pub(crate) mod attachments;
-mod changes;
+pub(crate) mod changes;
 mod consent;
+pub(crate) mod contacts;
 mod expiry;
 mod feed;
 pub(crate) mod fields;
+pub(crate) mod idempotency;
 pub(crate) mod legs;
 mod links;
 pub(crate) mod listing;
@@ -71,6 +73,13 @@ pub(crate) fn router() -> Router<Arc<App>> {
 async fn is_recipient(app: &App, exchange: &Exchange, viewer: &str) -> Result<bool, Failure> {
     Ok(exchange.recipient == viewer
         || identities::is_member(&app.store, &exchange.recipient, viewer).await?)
+}
+
+/// Whether `viewer` has a read state on `exchange`: each of its recipients
+/// does, and so does its sender once someone else has replied.
+async fn has_read_state(app: &App, exchange: &Exchange, viewer: &str) -> Result<bool, Failure> {
+    let told = exchange.news && exchange.sender == viewer;
+    Ok(told || is_recipient(app, exchange, viewer).await?)
 }
 
 /// The exchange at `id`, if `viewer` may see it: its sender or one of its
@@ -263,9 +272,27 @@ async fn situation(app: &App, exchange: &Exchange, view: &mut Value) -> Result<(
     Ok(())
 }
 
-/// Deletes every exchange a deleted group received.
+/// Deletes every exchange a deleted group received, and closes the
+/// notifications of the answers their senders have not read, which would
+/// open an exchange that is gone.
 pub(crate) async fn bury(app: &App, group: &str) -> Result<(), Failure> {
-    Ok(changes::bury(&app.store, group).await?)
+    let mut answered = Vec::new();
+    for id in changes::received(&app.store, group).await? {
+        if let Found::Exchange(exchange) = records::load(&app.store, &id).await?
+            && exchange.news
+        {
+            let showing = crate::push::showing(app, &exchange).await?;
+            answered.push((exchange, showing));
+        }
+    }
+    changes::bury(&app.store, group).await?;
+    for (exchange, showing) in answered {
+        crate::push::gone(app, &exchange, &showing).await?;
+        // Its sender may be in no such group, so the burial's own events
+        // do not reach the sender's feeds.
+        changes::publish_gone(&app.store, &exchange).await?;
+    }
+    Ok(())
 }
 
 /// Tells `individual`'s live feeds that it joined or left a group, so each

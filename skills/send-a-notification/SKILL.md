@@ -192,6 +192,29 @@ notify {
 }
 ```
 
+## Send again without sending twice
+
+When a send fails and you cannot tell whether transom took it, such as
+after a timeout, send it again with the same `Idempotency-Key`. transom
+does what the first one asked once, and answers the second with the
+first one's exchange and status. Make a new key for each message, and
+give it on the first try:
+
+```sh
+token=${TRANSOM_TOKEN:-$(cat "$TRANSOM_TOKEN_FILE")}
+curl -sS --fail-with-body -H "Authorization: Bearer $token" \
+  --max-time 30 --retry 3 --retry-connrefused -H 'Idempotency-Key: backup-2026-11-05' \
+  "$TRANSOM_URL/@chris" -d "Backup finished in 4m"
+```
+
+A key is 1 to 64 printable ASCII characters. It is yours alone, and
+transom keeps it for 7 days. It names the send, whatever the second
+one says, so a different message needs a different key. It works with
+every kind of body, on a question, and on an ongoing exchange. A send
+that transom refused, such as with a `400`, leaves its key unused. The
+MCP tools take no key. This is not the message's `key`, which replaces
+an earlier message with a new one.
+
 ## If it does not arrive
 
 Read the exchange's `state`:

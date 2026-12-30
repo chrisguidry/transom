@@ -24,6 +24,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
@@ -32,6 +35,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.time.Instant
@@ -45,6 +49,7 @@ import sh.transom.sync.Sending
 import sh.transom.theme.ActionButton
 import sh.transom.theme.BodyLineHeight
 import sh.transom.theme.ButtonKind
+import sh.transom.theme.MetaText
 import sh.transom.theme.PageHeading
 
 /**
@@ -54,8 +59,9 @@ import sh.transom.theme.PageHeading
  * shows its current revision, redrawn in place as its sender updates it, and its sender and its
  * recipients can end it while it goes on, through the outbox, once they confirm.
  *
- * When it came to a group the person is in, the group's name in the meta line opens the group's
- * members with [onGroup], which takes the name without its `@`.
+ * When it went to a group, the group's name in the meta line opens the group's members with
+ * [onGroup]. When the person can write to whoever is at its other end, New message does, with
+ * [onWrite]. Each takes the name without its `@`.
  *
  * Opening it reads it, as the web's page does, and a reply goes through the outbox: it takes the
  * answer's place at once, as not sent yet, and the server's answer settles it. When someone else's
@@ -67,6 +73,7 @@ fun ExchangeScreen(
     account: Account,
     id: String,
     onGroup: (String) -> Unit,
+    onWrite: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val entry by
@@ -75,6 +82,11 @@ fun ExchangeScreen(
     val exchange = shown.exchange
     val message = exchange.message
     LaunchedEffect(id, shown.read) { if (shown.read == false) account.outbox.mark(id, read = true) }
+    // An answer that comes while the person looks at what they asked is seen as it comes.
+    LifecycleResumeEffect(account, id) {
+        account.notifier.watching = id
+        onPauseOrDispose { account.notifier.watching = null }
+    }
     // Leaving the screen is having seen that an answer was not used. The screen also leaves when
     // the activity is made again, as when the phone turns, and comes back to the same exchange, so
     // it counts only while the activity is on screen.
@@ -97,9 +109,7 @@ fun ExchangeScreen(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 24.dp),
     ) {
-        // Only a recipient has a read state, so a recipient other than this person is a group
-        // they are a member of.
-        val group = exchange.to.takeIf { shown.read != null && it != "@${account.name}" }
+        val group = exchange.to.takeIf { exchange.toGroup }
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -112,7 +122,12 @@ fun ExchangeScreen(
                     40.dp,
                 )
             }
-            ExchangeMeta(shown, group?.let { { onGroup(it.removePrefix("@")) } }, minute())
+            ExchangeMeta(
+                shown,
+                account.name,
+                group?.let { { onGroup(it.removePrefix("@")) } },
+                minute(),
+            )
         }
         PageHeading(message.title, Modifier.padding(top = 4.dp, bottom = 16.dp))
         // The web's body, images, links, reply, and answer each end up 24 px from the next once
@@ -158,7 +173,7 @@ fun ExchangeScreen(
                         reply.byName ?: reply.by,
                         reply.at.inFull(twentyFourHours),
                         reply.choice?.let { exchange.said(it, null) },
-                        reply.text,
+                        remember(markdown, reply) { markdown.reply(reply.text.orEmpty()) },
                     ),
                 )
             } else if (shown.canReply) {
@@ -170,17 +185,42 @@ fun ExchangeScreen(
                     },
                 )
             }
-            if (exchange.from == "@${account.name}" && (open || exchange.state == State.PENDING)) {
+            val sent = exchange.from == "@${account.name}"
+            val held = exchange.state == State.PENDING
+            if (sent && held) {
+                MetaText(
+                    AnnotatedString(stringResource(R.string.held, exchange.toName ?: exchange.to)),
+                )
+            }
+            if (sent && (open || held)) {
                 Withdraw { account.withdraw(id) }
             }
             if (shown.canEnd(account.name)) {
-                // A server that predates `to_group` leaves the sender of a group's exchange to
-                // name the group as it would a person; a member knows it from their read state.
-                End(exchange.to, group = exchange.toGroup || group != null) {
-                    scope.launch { account.outbox.end(id) }
-                }
+                End(exchange.to, exchange.toGroup) { scope.launch { account.outbox.end(id) } }
             }
+            val other = if (sent) exchange.to else exchange.from
+            Write(account, other.removePrefix("@"), onWrite)
         }
+    }
+}
+
+/**
+ * New message, which calls [onWrite] with [name], whoever is at the other end of the exchange, when
+ * the person can write to them. The phone asks the server again about someone it does not know,
+ * whom the person may have allowed a moment ago.
+ */
+@Composable
+private fun Write(account: Account, name: String, onWrite: (String) -> Unit) {
+    val contacts by account.contacts.all.collectAsStateWithLifecycle(null)
+    val known = contacts?.any { it.name == name }
+    LaunchedEffect(account, known) { if (known == false) account.contacts.refresh() }
+    if (known == true) {
+        val label = stringResource(R.string.new_message_to_whom, name)
+        ActionButton(
+            stringResource(R.string.new_message),
+            { onWrite(name) },
+            Modifier.semantics { contentDescription = label },
+        )
     }
 }
 

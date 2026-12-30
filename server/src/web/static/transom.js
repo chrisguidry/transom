@@ -60,7 +60,7 @@ async function compareVersions() {
 // also lose a reply that is not sent yet, so it waits for that reply to
 // be sent, whether the page is hidden or not.
 function reloadWhenIdle() {
-  const typing = [...document.querySelectorAll("textarea, input:not([type=hidden])")]
+  const typing = [...document.querySelectorAll("textarea, input:not([type=hidden], [type=radio])")]
     .some((field) => field === document.activeElement || field.value.trim());
   if (reloading && unsent.size === 0 && (document.visibilityState === "hidden" || !typing)) {
     window.location.reload();
@@ -96,6 +96,29 @@ for (const name of ["visibilitychange", "focusout", "input", "htmx:afterSettle"]
   document.addEventListener(name, () => setTimeout(reloadWhenIdle));
 }
 checkVersion();
+
+// An answer to what this person asked is read once they can see it: on
+// load, or when it comes to a page that is in sight, or when they come
+// back to one that was not. A page left open behind others would otherwise
+// clear the notification that says the answer came. The time the reply was
+// made tells a situation's next answer from this one. A read that failed is
+// tried again the next time.
+const seen = new Set();
+
+function sawAnswer() {
+  const answered = document.querySelector("[data-saw-answer]");
+  if (!answered || document.visibilityState !== "visible") return;
+  const url = answered.dataset.sawAnswer;
+  const answer = `${url} ${answered.querySelector(".reply time")?.dateTime}`;
+  if (seen.has(answer)) return;
+  seen.add(answer);
+  fetch(url, { method: "PUT", headers: { "hx-request": "true" } })
+    .then((response) => response.ok || seen.delete(answer), () => seen.delete(answer));
+}
+for (const name of ["visibilitychange", "htmx:afterSettle"]) {
+  document.addEventListener(name, sawAnswer);
+}
+sawAnswer();
 
 // The server writes each time in UTC, since it cannot know the reader's
 // time zone, so the page says it again in the browser's own: a row's

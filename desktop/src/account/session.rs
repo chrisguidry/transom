@@ -162,14 +162,17 @@ impl<N: Notifier, T: Tray> Account<N, T> {
             return;
         }
         let queued = self.outbox.queued().iter();
-        let dropped = queued
+        let replies = queued
             .filter(|queued| matches!(queued, Queued::Reply { .. }))
             .count();
+        let messages = self.outbox.messages().count();
         let running = self.running.take();
         self.end(running, Some(Problem::Ended(code).to_string()))
             .await;
         if self.preferences.notifications {
-            self.notifier.show(notifications::signed_out(dropped)).await;
+            self.notifier
+                .show(notifications::signed_out(replies, messages))
+                .await;
         }
     }
 
@@ -188,6 +191,8 @@ impl<N: Notifier, T: Tray> Account<N, T> {
         }
         self.exchanges.clear();
         self.lost.clear();
+        self.sent.clear();
+        self.retry.reset();
         Pictures::clear(&self.places.cache);
         self.preferences.since = None;
         self.preferences.save(&self.places);

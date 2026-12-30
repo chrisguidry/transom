@@ -107,3 +107,10 @@ fn a_title_falls_back_to_the_body() {
     exchange.message.body = Some("# Backup finished\n\nIn 4 minutes.".to_owned());
     assert_eq!(describe::title(&exchange), "Backup finished");
 }
+
+#[test]
+fn the_other_party_is_whoever_i_am_not() {
+    let sent = testing::exchange("a");
+    assert_eq!(sent.other("@alice"), "@bob");
+    assert_eq!(sent.other("@bob"), "@alice");
+}

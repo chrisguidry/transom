@@ -289,12 +289,16 @@ pub(crate) async fn delete_due(app: &App, now: i64) -> Result<usize, Failure> {
         .await?;
     let mut deleted = 0;
     for id in due {
-        if let Found::Exchange(mut exchange) = records::load(&app.store, &id).await?
-            && exchange.state == State::Open
-            && exchange.lasting.is_none()
-        {
-            expire(app, &mut exchange, now).await?;
-            continue;
+        let mut answered = None;
+        if let Found::Exchange(mut exchange) = records::load(&app.store, &id).await? {
+            if exchange.state == State::Open && exchange.lasting.is_none() {
+                expire(app, &mut exchange, now).await?;
+                continue;
+            }
+            // Its sender may not have read the answer, whose notification
+            // would then open an exchange that is gone.
+            let showing = crate::push::showing(app, &exchange).await?;
+            answered = Some((exchange, showing));
         }
         let done: i64 = DELETE
             .key(app.store.key(DELETIONS))
@@ -305,6 +309,9 @@ pub(crate) async fn delete_due(app: &App, now: i64) -> Result<usize, Failure> {
             .arg(now)
             .invoke_async(&mut connection)
             .await?;
+        if let (1, Some((exchange, showing))) = (done, answered) {
+            crate::push::gone(app, &exchange, &showing).await?;
+        }
         deleted += usize::try_from(done).unwrap_or_default();
     }
     Ok(deleted)

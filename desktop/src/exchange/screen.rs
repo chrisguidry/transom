@@ -1,7 +1,7 @@
 //! One exchange's page: who sent it to whom, the whole message, and its
 //! reply, or the choices and text box to reply with.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -9,11 +9,12 @@ use gtk::glib;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use super::{Exchange, Reply, State, describe, markdown};
+use super::{Exchange, Reply, State, TRANSOM, describe, markdown};
 use crate::account::Command;
 use crate::inbox::Entry;
 use crate::pictures::widgets::avatar;
 use crate::window::{self, Shell};
+use crate::writing::screen::Start;
 use widgets::{busy, end, focus_text, watch};
 
 mod widgets;
@@ -55,15 +56,35 @@ pub fn open(shell: &Rc<Shell>, id: &str, reply: bool) {
         let later = later.clone();
         move |_| later()
     });
+    let reachable = Rc::new(Cell::new(false));
+    // When the answer this page last marked read was made.
+    let marked = Rc::new(Cell::new(None));
     let refresh = {
         let (id, content, typed, drawn) =
             (id.clone(), content.clone(), typed.clone(), drawn.clone());
+        let later = later.clone();
+        let (page, reachable, marked) = (page.downgrade(), reachable.clone(), marked.clone());
+        // What the page last drew of whether the other party can be
+        // written to.
+        let offered = Cell::new(false);
         move |shell: &Rc<Shell>| {
             let snapshot = shell.snapshot();
             let (Some(me), entry) = (snapshot.me(), snapshot.entry(&id)) else {
                 return;
             };
-            if drawn.borrow().as_ref() == entry && entry.is_some() {
+            // The server may refuse the mark, which leaves the answer unread,
+            // so each answer is marked once.
+            let answer = entry.and_then(|entry| entry.unread_answer(me));
+            let answered = answer.map(|answer| answer.at);
+            if answered.is_some()
+                && marked.get() != answered
+                && page.upgrade().is_some_and(|page| shell.in_sight(&page))
+            {
+                marked.set(answered);
+                read(shell, &id);
+            }
+            let same = drawn.borrow().as_ref() == entry && offered.get() == reachable.get();
+            if same && entry.is_some() {
                 return;
             }
             // A redraw would throw away a reply being written or End's
@@ -74,7 +95,8 @@ pub fn open(shell: &Rc<Shell>, id: &str, reply: bool) {
             window::empty(&content);
             match entry {
                 Some(entry) => {
-                    draw(shell, &content, me, entry, &typed);
+                    draw(shell, &content, me, entry, &typed, reachable.get());
+                    offered.set(reachable.get());
                     watch(&content, &later);
                 }
                 None => content.append(&window::text(
@@ -98,30 +120,16 @@ pub fn open(shell: &Rc<Shell>, id: &str, reply: bool) {
         }
     };
     refresh(shell);
-    if shell
-        .snapshot()
+    let snapshot = shell.snapshot();
+    let unread = snapshot
         .entry(&id)
-        .is_some_and(|entry| entry.read == Some(false))
-    {
-        shell.send(Command::Mark {
-            exchanges: vec![id.clone()],
-            read: true,
-        });
+        .filter(|entry| entry.read == Some(false));
+    if let Some(entry) = unread {
+        marked.set(entry.exchange.reply.as_ref().map(|reply| reply.at));
+        read(shell, &id);
     }
-    page.connect_hidden({
-        let (shell, id) = (Rc::downgrade(shell), id.clone());
-        move |_| {
-            // Leaving the page is having seen that an answer was not used.
-            if let Some(shell) = shell.upgrade()
-                && shell
-                    .snapshot()
-                    .entry(&id)
-                    .is_some_and(|entry| entry.lost.is_some())
-            {
-                shell.send(Command::Seen(id.clone()));
-            }
-        }
-    });
+    offer(shell, &id, &reachable, &later);
+    seen_once_left(shell, &page, &id);
     shell.push(&page, refresh);
     if reply {
         let content = content.clone();
@@ -131,7 +139,62 @@ pub fn open(shell: &Rc<Shell>, id: &str, reply: bool) {
 
 type Refresh = Rc<dyn Fn(&Rc<Shell>)>;
 
-fn draw(shell: &Rc<Shell>, content: &gtk::Box, me: &str, entry: &Entry, typed: &gtk::TextBuffer) {
+/// Has leaving `page` count as having seen that an answer to exchange
+/// `id` was not used.
+fn seen_once_left(shell: &Rc<Shell>, page: &adw::NavigationPage, id: &str) {
+    let (shell, id) = (Rc::downgrade(shell), id.to_owned());
+    page.connect_hidden(move |_| {
+        if let Some(shell) = shell.upgrade()
+            && shell
+                .snapshot()
+                .entry(&id)
+                .is_some_and(|entry| entry.lost.is_some())
+        {
+            shell.send(Command::Seen(id.clone()));
+        }
+    });
+}
+
+/// Marks exchange `id` read.
+fn read(shell: &Rc<Shell>, id: &str) {
+    shell.send(Command::Mark {
+        exchanges: vec![id.to_owned()],
+        read: true,
+    });
+}
+
+/// Asks the server whether this person can write to the other party of
+/// exchange `id`, and has the page draw again through `later` when they
+/// can.
+fn offer(shell: &Rc<Shell>, id: &str, reachable: &Rc<Cell<bool>>, later: &Rc<impl Fn() + 'static>) {
+    let snapshot = shell.snapshot();
+    let (Some(client), Some(me), Some(entry)) =
+        (snapshot.client.clone(), snapshot.me(), snapshot.entry(id))
+    else {
+        return;
+    };
+    let other = entry.exchange.other(me).to_owned();
+    if other == TRANSOM {
+        return;
+    }
+    let (me, reachable, later) = (me.to_owned(), reachable.clone(), later.clone());
+    shell.run(async move { client.contacts(&me).await }, move |listed| {
+        let contacts = listed.unwrap_or_default();
+        if contacts.iter().any(|contact| contact.name == other[1..]) {
+            reachable.set(true);
+            later();
+        }
+    });
+}
+
+fn draw(
+    shell: &Rc<Shell>,
+    content: &gtk::Box,
+    me: &str,
+    entry: &Entry,
+    typed: &gtk::TextBuffer,
+    reachable: bool,
+) {
     let exchange = &entry.exchange;
     let zone = TimeZone::system();
     content.append(&parties(shell, me, entry, &zone));
@@ -167,7 +230,7 @@ fn draw(shell: &Rc<Shell>, content: &gtk::Box, me: &str, entry: &Entry, typed: &
         ));
     }
     if let Some(reply) = &exchange.reply {
-        content.append(&replied(exchange, reply, me, &zone));
+        content.append(&replied(shell, exchange, reply, me, &zone));
     }
     if entry.can_reply(me) {
         content.append(&answer(shell, entry, typed));
@@ -178,7 +241,17 @@ fn draw(shell: &Rc<Shell>, content: &gtk::Box, me: &str, entry: &Entry, typed: &
             &["meta", "unsent"],
         ));
     }
+    if let Some(held) = describe::held(exchange, me) {
+        content.append(&window::text(&held, &["meta"]));
+    }
     let actions = gtk::Box::builder().spacing(8).margin_top(12).build();
+    if reachable {
+        let write = window::button("New message", &["quiet"]);
+        let (writing, to) = (shell.clone(), exchange.other(me).to_owned());
+        write.set_tooltip_text(Some(&format!("New message to {to}")));
+        write.connect_clicked(move |_| writing.open_writing(Start::To(to.clone())));
+        actions.append(&write);
+    }
     if entry.can_end(me) {
         actions.append(&end(shell, entry));
     }
@@ -252,7 +325,13 @@ fn message(shell: &Rc<Shell>, content: &gtk::Box, exchange: &Exchange) {
 }
 
 /// The exchange's reply: who replied and when, the choice, and the text.
-fn replied(exchange: &Exchange, reply: &Reply, me: &str, zone: &TimeZone) -> gtk::Box {
+fn replied(
+    shell: &Rc<Shell>,
+    exchange: &Exchange,
+    reply: &Reply,
+    me: &str,
+    zone: &TimeZone,
+) -> gtk::Box {
     let section = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(4)
@@ -274,9 +353,7 @@ fn replied(exchange: &Exchange, reply: &Reply, me: &str, zone: &TimeZone) -> gtk
         ));
     }
     if let Some(text) = &reply.text {
-        let text = window::text(text, &[]);
-        text.set_selectable(true);
-        section.append(&text);
+        section.append(&markdown::widgets::render_reply(shell, text));
     }
     section
 }

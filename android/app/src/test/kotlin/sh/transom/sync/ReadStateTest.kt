@@ -1,5 +1,6 @@
 package sh.transom.sync
 
+import java.time.Instant
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -8,10 +9,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.ParameterizedRobolectricTestRunner
 import sh.transom.exchange.Exchange
+import sh.transom.exchange.Reply
 
 /**
  * Whether Bob has a read state on an exchange the server described outside the list: the feed gives
- * `read` to everyone, and `GET /exchanges/{id}` to no one.
+ * `read` to each recipient, and to the sender once someone else answers, a server from before
+ * answers were news gives it to everyone, and `GET /exchanges/{id}` gives it to no one.
  */
 @RunWith(ParameterizedRobolectricTestRunner::class)
 class ReadStateTest(
@@ -23,7 +26,7 @@ class ReadStateTest(
     @get:Rule val memory = MemoryStore()
 
     @Test
-    fun keepsAReadStateOnlyForARecipient() = runBlocking {
+    fun keepsAReadStateOnlyWhereBobHasOne() = runBlocking {
         val copies = memory.store.database.copies()
         listed?.let { copies.replace(listOf(it)) }
         copies.save(described, "bob")
@@ -31,6 +34,16 @@ class ReadStateTest(
     }
 
     companion object {
+        /** What Bob asked, answered by [by] when it names someone. */
+        private fun sent(read: Boolean?, by: String? = null, to: String = "@alice", at: Int = 1) =
+            exchange("x", from = "@bob", to = to, read = read)
+                .copy(
+                    ongoing = true,
+                    revision = at,
+                    toGroup = to == "@team",
+                    reply = by?.let { Reply(text = "Done", by = it, at = Instant.EPOCH) },
+                )
+
         @JvmStatic
         @ParameterizedRobolectricTestRunner.Parameters(name = "{0}")
         fun cases() =
@@ -61,6 +74,33 @@ class ReadStateTest(
                     exchange("x", read = true),
                     true,
                 ),
+                arrayOf<Any?>("sent, then answered", sent(null), sent(false, "@alice"), false),
+                arrayOf<Any?>("first heard of answered", null, sent(false, "@alice"), false),
+                arrayOf<Any?>(
+                    "answered before that was news",
+                    sent(null),
+                    sent(null, "@alice"),
+                    null,
+                ),
+                arrayOf<Any?>(
+                    "answered, then got",
+                    sent(false, "@alice"),
+                    sent(null, "@alice"),
+                    false,
+                ),
+                arrayOf<Any?>(
+                    "answered, then asked again",
+                    sent(false, "@alice"),
+                    sent(null, at = 2),
+                    null,
+                ),
+                arrayOf<Any?>(
+                    "asked again of his group",
+                    sent(false, "@alice", to = "@team"),
+                    sent(true, to = "@team", at = 2),
+                    true,
+                ),
+                arrayOf<Any?>("answered by himself", sent(null), sent(false, "@bob"), null),
             )
     }
 }

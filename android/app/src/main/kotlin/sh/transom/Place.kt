@@ -14,6 +14,25 @@ sealed interface Place : Serializable {
     /** The exchange [id]. */
     data class Exchange(val id: String) : Place
 
+    /**
+     * A new message, which begins as [to], a name without its `@`, [text], and whether it [asks],
+     * and holds what the person has written since in its saved state. [instead] is the key of the
+     * refused message it changes, if it does.
+     */
+    data class NewMessage(
+        val to: String = "",
+        val text: String = "",
+        val asks: Boolean = true,
+        val instead: String? = null,
+    ) : Place {
+        /** Whether what it begins as says [text] to [to], asking or not as [asks] says. */
+        fun says(to: String, text: String, asks: Boolean): Boolean =
+            this == copy(to = to, text = text, asks = asks)
+    }
+
+    /** The message written on this phone with [key], until the server has it. */
+    data class Unsent(val key: String) : Place
+
     /** The members of [group], a name without its `@`. */
     data class Members(val group: String) : Place
 

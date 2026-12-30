@@ -24,8 +24,10 @@ pub fn first_line(markdown: &str) -> String {
             event,
             Event::SoftBreak
                 | Event::HardBreak
-                | Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item)
                 | Event::Start(Tag::CodeBlock(_))
+                | Event::End(
+                    TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::CodeBlock
+                )
         );
         if ends_a_line && !line.trim().is_empty() {
             break;
@@ -38,7 +40,11 @@ pub fn first_line(markdown: &str) -> String {
             _ => {}
         }
     }
-    line.lines().next().unwrap_or("").trim().to_owned()
+    line.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
+        .to_owned()
 }
 
 fn cut(line: &str, most: usize) -> String {
@@ -56,11 +62,14 @@ fn cut(line: &str, most: usize) -> String {
 pub fn title(exchange: &Exchange) -> String {
     match exchange.message.summary.as_deref() {
         Some(summary) if !summary.is_empty() => summary.to_owned(),
-        _ => cut(
-            &first_line(exchange.message.body.as_deref().unwrap_or("")),
-            TITLE_LENGTH,
-        ),
+        _ => called(exchange.message.body.as_deref().unwrap_or("")),
     }
+}
+
+/// What a message with no summary is called: the first line of its
+/// `body` without its Markdown, cut at 80 characters.
+pub fn called(body: &str) -> String {
+    cut(&first_line(body), TITLE_LENGTH)
 }
 
 /// The first line of the body, to show under the summary in a list, or
@@ -136,10 +145,40 @@ fn answered(exchange: &Exchange, reply: &Reply, me: &str) -> String {
     let who = if reply.by == me {
         "You"
     } else {
-        reply.by_name.as_deref().unwrap_or(&reply.by)
+        reply.replier()
     };
-    let said = said(exchange, reply.choice.as_deref(), reply.text.as_deref());
-    format!("{who} answered: {said}")
+    format!("{who} answered: {}", said_in_short(exchange, reply))
+}
+
+/// What `reply` said, on one line: its choice's label, or the first line
+/// of its text without its Markdown, cut at 120 characters.
+pub fn said_in_short(exchange: &Exchange, reply: &Reply) -> String {
+    match &reply.choice {
+        Some(choice) => said(exchange, Some(choice), None),
+        None => cut(
+            &first_line(reply.text.as_deref().unwrap_or("")),
+            EXCERPT_LENGTH,
+        ),
+    }
+}
+
+/// What `entry`'s row is called, and the line under it. An answer that
+/// `me` asked for and has not read is what the row is of, over what the
+/// message was called: `Claude answered: Two releases`.
+pub fn row_lines(entry: &Entry, me: &str) -> (String, String) {
+    let exchange = &entry.exchange;
+    match entry.news(me) {
+        Some(answer) => (answered(exchange, answer, me), title(exchange)),
+        None => (title(exchange), excerpt(exchange)),
+    }
+}
+
+/// What a message held for consent waits for, as `me`, who sent it,
+/// reads on its page.
+pub fn held(exchange: &Exchange, me: &str) -> Option<String> {
+    let to = exchange.to_name.as_deref().unwrap_or(&exchange.to);
+    (exchange.state == State::Pending && exchange.from == me)
+        .then(|| format!("Your message waits until {to} allows you."))
 }
 
 /// A reply this device has queued, in words: `Your answer, No, is not
@@ -153,7 +192,7 @@ pub fn unsent(exchange: &Exchange, sending: &Sending) -> String {
 /// was not used: Sam answered first`.
 pub fn lost(exchange: &Exchange, mine: &Sending, winner: &Reply) -> String {
     let said = said(exchange, mine.choice.as_deref(), mine.text.as_deref());
-    let who = winner.by_name.as_deref().unwrap_or(&winner.by);
+    let who = winner.replier();
     format!("Your answer, {said}, was not used: {who} answered first")
 }
 
@@ -212,7 +251,13 @@ pub fn meta(entry: &Entry, me: &str) -> String {
             ));
         }
     }
-    parts.extend(standing(entry, me));
+    // An ongoing question stays open once answered, until an update asks
+    // it again.
+    let situations = || {
+        let answer = exchange.reply.as_ref().filter(|_| exchange.going_on())?;
+        Some(answered(exchange, answer, me))
+    };
+    parts.extend(standing(entry, me).or_else(situations));
     parts.join(" · ")
 }
 
@@ -229,6 +274,13 @@ pub fn row_meta(
 ) -> String {
     let exchange = &entry.exchange;
     let mut line = vec![meta(entry, me)];
+    if entry.news(me).is_some() {
+        // Its title says who answered.
+        line = vec![format!(
+            "To {}",
+            exchange.to_name.as_deref().unwrap_or(&exchange.to)
+        )];
+    }
     line.extend(lasting(exchange, now, zone));
     line.extend(rose(exchange, now));
     if exchange.ongoing {

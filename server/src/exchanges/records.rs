@@ -11,10 +11,15 @@
 //! - `expiries`, a sorted set of open exchange ids by when they expire.
 //! - `deletions`, a sorted set of exchange ids by when retention deletes
 //!   them, as `retention.rs` describes.
+//! - `idempotency:{sender}:{key}`, what the first POST with that key did,
+//!   for a day.
 //! - `read:{identity}`, the set of exchanges an identity has read. Each
 //!   reader is also a `reader:{identity}` field of the exchange's hash, so
-//!   deleting the exchange finds a reader who has since left its group.
-//! - `accepts:{identity}`, the set of senders an identity has allowed.
+//!   deleting the exchange finds a reader who has since left its group. A
+//!   sender has a read state too while the hash has `news`, which a reply
+//!   by someone else sets and whatever clears the reply clears.
+//! - `accepts:{identity}`, the set of senders an identity has allowed, and
+//!   `declined:{identity}`, those it has declined and not allowed since.
 //! - `held:{recipient}:{sender}`, the exchanges held for the recipient's
 //!   consent, and `consent:{recipient}`, a hash from each sender waiting
 //!   on it to the exchange that asks.
@@ -122,6 +127,10 @@ pub(crate) struct Exchange {
     pub(crate) repeats: u32,
     /// What an ongoing exchange records, and `None` for any other.
     pub(crate) lasting: Option<Lasting>,
+    /// Whether its reply is news to its sender: someone else's, since
+    /// transom began to tell senders of them. The sender then has a read
+    /// state on it, as a recipient has.
+    pub(crate) news: bool,
 }
 
 /// What an ongoing exchange records beyond the fields every exchange has.
@@ -242,6 +251,7 @@ pub(crate) async fn load(store: &Store, id: &str) -> redis::RedisResult<Found> {
     }
     let lasting =
         (fields.get("ongoing").map(String::as_str) == Some("1")).then(|| lasting(&mut fields));
+    let news = fields.contains_key("news");
     let mut take = |name: &str| fields.remove(name);
     let (Some(sender), Some(recipient), Some(state), Some(message), Some(created)) = (
         take("sender"),
@@ -252,6 +262,8 @@ pub(crate) async fn load(store: &Store, id: &str) -> redis::RedisResult<Found> {
     ) else {
         return Ok(Found::Missing);
     };
+    let reply: Option<Reply> = take("reply").and_then(|reply| serde_json::from_str(&reply).ok());
+    let news = news && reply.as_ref().is_some_and(|reply| reply.by != sender);
     // Fields transom wrote itself parse; a hand edit of Redis that breaks
     // one leaves a readable stand-in rather than an error.
     Ok(Found::Exchange(Box::new(Exchange {
@@ -260,7 +272,7 @@ pub(crate) async fn load(store: &Store, id: &str) -> redis::RedisResult<Found> {
         recipient,
         state: State::parse(&state).unwrap_or(State::Open),
         message: serde_json::from_str(&message).unwrap_or_default(),
-        reply: take("reply").and_then(|reply| serde_json::from_str(&reply).ok()),
+        reply,
         created: created.parse().unwrap_or_default(),
         expires: take("expires").and_then(|expires| expires.parse().ok()),
         purpose: take("purpose").and_then(|purpose| serde_json::from_str(&purpose).ok()),
@@ -269,6 +281,7 @@ pub(crate) async fn load(store: &Store, id: &str) -> redis::RedisResult<Found> {
             .and_then(|repeats| repeats.parse().ok())
             .unwrap_or_default(),
         lasting,
+        news,
     })))
 }
 
@@ -330,6 +343,23 @@ pub(crate) async fn is_read(store: &Store, identity: &str, id: &str) -> redis::R
     connection
         .sismember(store.key(&format!("read:{identity}")), id)
         .await
+}
+
+/// Those of `ids` whose exchange has a reply that is news to its sender,
+/// in their order.
+pub(crate) async fn with_news(store: &Store, ids: Vec<String>) -> redis::RedisResult<Vec<String>> {
+    // Redis refuses a pipeline with no commands in it.
+    if ids.is_empty() {
+        return Ok(ids);
+    }
+    let mut asking = redis::pipe();
+    for id in &ids {
+        asking.hexists(store.key(&key(id)), "news");
+    }
+    let mut connection = store.connection().await?;
+    let news: Vec<bool> = asking.query_async(&mut connection).await?;
+    let named = ids.into_iter().zip(news);
+    Ok(named.filter_map(|(id, news)| news.then_some(id)).collect())
 }
 
 /// Marks an exchange read or unread, unless the exchange is gone, so a mark

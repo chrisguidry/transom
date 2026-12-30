@@ -13,7 +13,8 @@ use jiff::{SignedDuration, Timestamp};
 pub use ongoing::{Ongoing, Row};
 
 use crate::account::Snapshot;
-use crate::exchange::{Choice, Exchange, State, TRANSOM};
+use crate::exchange::{Choice, Exchange, Reply, State, TRANSOM};
+use crate::writing::Message;
 
 /// How many rows Earlier shows before the rest are Older.
 const EARLIER_ROWS: usize = 50;
@@ -27,7 +28,7 @@ pub struct Sending {
 }
 
 /// One exchange in the inbox. `read` is `None` when this person is not
-/// one of its recipients. `sending` is a reply the outbox holds, which
+/// one of its recipients, and sent it and has no answer. `sending` is a reply the outbox holds, which
 /// the exchange shows in place of its own until the server settles it.
 /// `lost` is a reply of this device's that came after someone else's.
 /// `ending` says the outbox holds an end of it.
@@ -41,6 +42,27 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// The answer to what `me` asked, by someone else, while `me` has not
+    /// read it.
+    pub fn unread_answer(&self, me: &str) -> Option<&Reply> {
+        let reply = self.exchange.reply.as_ref()?;
+        let unread = self.exchange.from == me && self.read == Some(false) && reply.by != me;
+        unread.then_some(reply)
+    }
+
+    /// The unread answer that this entry's row is of, in place of its
+    /// message. An ongoing exchange's row stays the situation's.
+    pub fn news(&self, me: &str) -> Option<&Reply> {
+        self.unread_answer(me).filter(|_| !self.exchange.ongoing)
+    }
+
+    /// The time the row says, and the inbox sorts by: when its news came,
+    /// or when its exchange was last updated.
+    pub fn changed(&self, me: &str) -> Timestamp {
+        self.news(me)
+            .map_or(self.exchange.updated(), |answer| answer.at)
+    }
+
     /// Whether this waits on `me`: the server says so, and `me` has not
     /// answered from this device. A server that does not say decides by
     /// the rule it used before it did: an open question someone else
@@ -132,7 +154,7 @@ impl Listing {
 /// now that do not, `unread` the rest of what they have not read, and
 /// `earlier` everything else from the last week, 50 rows at most, with
 /// `older` past that. Each is newest first, by when its exchange was
-/// last updated. An ongoing exchange that ended is in `earlier`, read or
+/// last updated or an unread answer came to it. An ongoing exchange that ended is in `earlier`, read or
 /// not.
 ///
 /// The sections leave out each exchange that a later one with the same
@@ -163,7 +185,7 @@ impl Inbox {
     /// `zone`.
     pub fn at(me: &str, entries: &[Entry], now: Timestamp, zone: &TimeZone) -> Self {
         let mut entries: Vec<&Entry> = entries.iter().collect();
-        entries.sort_by_key(|entry| std::cmp::Reverse(entry.exchange.updated()));
+        entries.sort_by_key(|entry| std::cmp::Reverse(entry.changed(me)));
         let replaced: HashSet<&str> = entries
             .iter()
             .filter_map(|entry| entry.exchange.replaces.as_deref())
@@ -196,11 +218,14 @@ impl Inbox {
         );
         let ended = |entry: &Entry| entry.exchange.ongoing && !entry.exchange.going_on();
         let rest = |unread: bool| {
-            let rows = collapse(listed.iter().filter(|entry| {
-                !entry.waits_on(me)
-                    && !going_on(entry)
-                    && (entry.read == Some(false) && !ended(entry)) == unread
-            }));
+            let rows = collapse(
+                me,
+                listed.iter().filter(|entry| {
+                    !entry.waits_on(me)
+                        && !going_on(entry)
+                        && (entry.read == Some(false) && !ended(entry)) == unread
+                }),
+            );
             rows.into_iter()
                 .map(|row| today.count(row))
                 .collect::<Vec<_>>()
@@ -328,6 +353,8 @@ impl<'a> Episodes<'a> {
 pub struct Drawn {
     pub me: String,
     pub inbox: Inbox,
+    /// The messages written here that are not sent.
+    pub unsent: Vec<Message>,
     pub loaded: bool,
     pub connected: bool,
     /// The minute it was drawn in, since each row says how long ago its
@@ -341,6 +368,7 @@ impl Drawn {
         Self {
             me: me.to_owned(),
             inbox: Inbox::of(me, &snapshot.entries, now),
+            unsent: snapshot.unsent.clone(),
             loaded: snapshot.loaded,
             connected: snapshot.connected,
             minute: now.as_second() / 60,
@@ -349,13 +377,15 @@ impl Drawn {
 }
 
 /// `entries` as rows, the exchanges one sender sent one recipient with
-/// the same key as one, in the order their newest arrived.
-fn collapse<'a>(entries: impl Iterator<Item = &'a &'a Entry>) -> Vec<Listing> {
+/// the same key as one, in the order their newest arrived. An answer that
+/// `me` has not read has a row of its own, since each says something else.
+fn collapse<'a>(me: &str, entries: impl Iterator<Item = &'a &'a Entry>) -> Vec<Listing> {
     let mut rows: Vec<Listing> = Vec::new();
     let mut keyed: HashMap<(String, String, String), usize> = HashMap::new();
     for entry in entries {
         let exchange = &entry.exchange;
-        let Some(key) = exchange.message.key.clone() else {
+        let key = exchange.message.key.clone();
+        let Some(key) = key.filter(|_| entry.news(me).is_none()) else {
             rows.push(Listing::of((*entry).clone()));
             continue;
         };
@@ -368,6 +398,20 @@ fn collapse<'a>(entries: impl Iterator<Item = &'a &'a Entry>) -> Vec<Listing> {
         }
     }
     rows
+}
+
+#[cfg(test)]
+impl Entry {
+    /// `exchange` with nothing of this device's own over it.
+    pub(crate) fn of(exchange: Exchange) -> Self {
+        Self {
+            read: exchange.read,
+            exchange,
+            sending: None,
+            lost: None,
+            ending: false,
+        }
+    }
 }
 
 #[cfg(test)]

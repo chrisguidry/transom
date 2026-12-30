@@ -1,0 +1,128 @@
+//! Whom an individual can write to without being held, at
+//! `/@{name}/contacts`.
+
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+
+use super::{JSON, decide, household, individual, pair, send};
+use crate::app::testing::{TestApp, request};
+
+async fn contacts(app: &TestApp, token: &str, name: &str) -> (StatusCode, Value) {
+    let path = format!("/@{name}/contacts");
+    let (status, _, text) = request(app, "GET", &path, token, &[], "").await;
+    (
+        status,
+        serde_json::from_str(&text).unwrap_or(Value::String(text)),
+    )
+}
+
+/// The names in `token`'s contacts, in order.
+async fn names(app: &TestApp, token: &str, name: &str) -> Vec<String> {
+    let (status, answer) = contacts(app, token, name).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    answer["contacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|contact| contact["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// Signs in an individual named `name` that `@{to}`, as `token`, allows.
+async fn allowed(app: &TestApp, name: &str, token: &str, to: &str) -> String {
+    let sender = individual(app, name).await;
+    send(app, &sender, &format!("/@{to}"), &[], "hello").await;
+    decide(app, token, to, "allow").await;
+    sender
+}
+
+#[tokio::test]
+async fn describes_each_as_its_identity_does() {
+    let (app, chris, _) = household().await;
+    let bot = allowed(&app, "review-bot", &chris, "chris").await;
+    let named = r#"{"display_name": "Review bot"}"#;
+    request(&app, "PATCH", "/@review-bot", &bot, &[JSON], named).await;
+    let (_, answer) = contacts(&app, &chris, "chris").await;
+    assert_eq!(
+        answer,
+        json!({ "contacts": [
+            { "name": "household", "kind": "group", "display_name": null, "picture": null },
+            {
+                "name": "review-bot",
+                "kind": "individual",
+                "display_name": "Review bot",
+                "picture": null,
+            },
+        ] })
+    );
+}
+
+#[tokio::test]
+async fn those_written_to_last_come_first_and_the_rest_by_name() {
+    let (app, chris, _) = household().await;
+    for name in ["zebra", "deploy-bot", "alerts"] {
+        allowed(&app, name, &chris, "chris").await;
+    }
+    for to in ["/@zebra", "/@household", "/@zebra", "/@chris"] {
+        send(&app, &chris, to, &[], "hello").await;
+    }
+    assert_eq!(
+        names(&app, &chris, "chris").await,
+        ["zebra", "household", "alerts", "deploy-bot"]
+    );
+}
+
+#[tokio::test]
+async fn lists_those_written_to_only_while_they_admit_the_sender() {
+    let pair = pair().await;
+    individual(&pair.app, "stranger").await;
+    send(&pair.app, &pair.sender, "/@stranger", &[], "hello").await;
+    // `@chris` allowed `@review-bot`, which has allowed no one.
+    assert_eq!(
+        names(&pair.app, &pair.sender, "review-bot").await,
+        ["chris"]
+    );
+}
+
+#[tokio::test]
+async fn leaves_out_someone_allowed_who_declined_the_caller() {
+    let app = TestApp::new().await;
+    let chris = individual(&app, "chris").await;
+    let bot = individual(&app, "review-bot").await;
+    send(&app, &chris, "/@review-bot", &[], "hello").await;
+    decide(&app, &bot, "review-bot", "decline").await;
+    send(&app, &bot, "/@chris", &[], "hello").await;
+    decide(&app, &chris, "chris", "allow").await;
+    assert_eq!(names(&app, &chris, "chris").await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_deleted_group_is_no_contact() {
+    let (app, chris, _) = household().await;
+    send(&app, &chris, "/@household", &[], "hello").await;
+    let leaving = "/@household/members/@chris";
+    request(&app, "DELETE", leaving, &chris, &[], "").await;
+    assert_eq!(names(&app, &chris, "chris").await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn they_are_the_callers_alone() {
+    let (app, chris, spouse) = household().await;
+    let former = r#"{"name": "partner"}"#;
+    request(&app, "PATCH", "/@spouse", &spouse, &[JSON], former).await;
+    let statuses = [
+        contacts(&app, &chris, "partner").await.0,
+        contacts(&app, &chris, "household").await.0,
+        contacts(&app, &spouse, "spouse").await.0,
+        contacts(&app, &spouse, "nobody").await.0,
+    ];
+    assert_eq!(
+        statuses,
+        [
+            StatusCode::FORBIDDEN,
+            StatusCode::FORBIDDEN,
+            StatusCode::PERMANENT_REDIRECT,
+            StatusCode::NOT_FOUND,
+        ]
+    );
+}

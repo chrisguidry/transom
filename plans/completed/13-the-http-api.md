@@ -44,6 +44,16 @@ each party the same way beside its handle: `from_name` and
 `from_picture`, `to_name` and `to_picture`, and the reply's `by_name`
 and `by_picture`, each `null` when unset.
 
+`GET /@{name}/contacts` lists the individuals and groups that a message
+from the caller reaches without being held for consent, those it wrote
+to last first and then the rest by name. It is the caller's alone, and
+`403` for anyone else.
+
+```sh
+curl transom/@chris/contacts              # {"contacts": [{"name": "review-bot", "kind": "individual",
+                                          #   "display_name": "Review bot", "picture": "/@review-bot/picture?v=…"}]}
+```
+
 ## Sending
 
 A POST to a name answers `201 Created`, with `Location: /exchanges/{id}`. The
@@ -74,6 +84,22 @@ curl -H 'Content-Type: application/json' transom/@chris -d '{
 curl transom/exchanges/01JB…/attachments/disk.png   # the image, to whoever may see the exchange
 ```
 
+A POST with an `Idempotency-Key`, 1 to 64 printable ASCII characters, is
+done once however often it is sent. For 7 days, another POST by the
+same sender with the same key creates nothing and answers with the first
+one's status and its exchange as it is now, or `410` when that has been
+deleted.
+
+```sh
+curl -H 'Idempotency-Key: 5f0c…' -d "What changed overnight?" transom/@review-bot   # 201
+curl -H 'Idempotency-Key: 5f0c…' -d "What changed overnight?" transom/@review-bot   # 201, the same exchange
+```
+
+A POST with a `Transom-From: @chris` header answers `409` when the caller
+is someone else, and sends nothing. The New message page names the person
+it was opened for, since the browser may have signed in as someone else by
+the time they send.
+
 ## The exchange and its legs
 
 ```sh
@@ -103,7 +129,7 @@ curl transom/@chris/exchanges?state=open                       # what's waiting
 curl -H 'Accept: text/event-stream' transom/@chris/exchanges   # the live feed
 ```
 
-## Read state, private to each recipient
+## Read state, private to each reader
 
 ```sh
 curl -X PUT    transom/exchanges/01JB…/@chris     # read: devices clear its notification
@@ -111,12 +137,19 @@ curl -X DELETE transom/exchanges/01JB…/@chris     # unread again
 curl transom/@chris/exchanges?read=false          # what's new
 ```
 
+Each recipient has a read state, and so has the sender once someone else
+replies: `read` is `false` from the reply until the sender marks it
+read, and it is absent before that. The reply reaches the sender's
+browsers as a push of `{"event": "replied", …}`, and wakes the sender's
+phones.
+
 A POST to `/@{name}/read` marks many exchanges read at once, for the
 caller only: the exchanges it lists, or with `before`, every exchange
-the caller received, itself or through a group, up to that time. The
+the caller received, itself or through a group, up to that time, and
+every one it sent that someone else answered by then. The
 body is JSON, YAML, or a form, in which each id is one more `exchanges`
 field. The answer lists the ids it marked; it leaves out an exchange
-that was already read, and one the caller did not receive. Each mark
+that was already read, and one the caller has no read state on. Each mark
 reaches the caller's live feeds as a single read does. Each of the
 caller's browsers gets one push, `{"event": "read", "ids": [...]}`, with
 up to 100 ids, and as many pushes as more ids need. Each of the
@@ -125,7 +158,7 @@ syncs and finds the exchanges read.
 
 ```sh
 curl -X POST transom/@chris/read -d exchanges=01JB… -d exchanges=01JC…   # {"read": ["01JB…", "01JC…"]}
-curl -X POST transom/@chris/read -d before=2026-11-05T12:00:00Z          # everything received up to then
+curl -X POST transom/@chris/read -d before=2026-11-05T12:00:00Z          # everything received, and answered, up to then
 curl -X POST transom/@chris/read -H 'Content-Type: application/json' -d '{"exchanges": ["01JB…"]}'
 ```
 
@@ -133,7 +166,7 @@ When a person dismisses a notification in a browser, the browser marks
 its exchange read, as swiping one away does on the phone: each
 arrival's push names the identity it was pushed to as `reader`. An exchange that
 retention deletes while its notification may still show, because it is
-open and unread, closes that notification with a push of
+open and unread or its sender has not read the answer, closes that notification with a push of
 `{"event": "gone", "id": "01JB…"}`. Phones are not woken for a
 deletion; each drops the notification at its next sync.
 

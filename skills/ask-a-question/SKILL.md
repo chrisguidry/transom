@@ -95,6 +95,11 @@ curl -sS --fail-with-body -H "Authorization: Bearer $token" \
     "ttl": "1h"}'
 ```
 
+A connection can drop during a long wait. Give the question an
+`Idempotency-Key`, as the `send-a-notification` skill describes, and the
+same request again waits for the first question's outcome and asks
+nothing twice.
+
 ## Read the outcome
 
 transom answers with the exchange. Its `state` says how it ended:
@@ -103,7 +108,7 @@ transom answers with the exchange. Its `state` says how it ended:
 |---|---|---|
 | `open` | No answer yet. | Wait again, or come back later. |
 | `pending` | You have not sent to this recipient before, and transom is asking them to allow you first. | Wait; the question opens once they allow you. |
-| `replied` | `reply.choice` is the chosen choice's `id`, or its label when it has no id. `reply.text` is the typed answer. `reply.by` is who answered, which for a group is one of its members. | Act on it. |
+| `replied` | `reply.choice` is the chosen choice's `id`, or its label when it has no id. `reply.text` is the typed answer, as Markdown. `reply.by` is who answered, which for a group is one of its members. | Act on it. |
 | `expired` | The `ttl` passed with no answer. | Do not treat silence as consent. Take the safe path, or ask again. |
 | `declined` | The recipient declined you as a sender. | Stop sending to them. |
 | `withdrawn` | You took the question back. | Nothing. |

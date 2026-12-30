@@ -44,6 +44,7 @@ import sh.transom.sync.Store
 import sh.transom.sync.Sync
 import sh.transom.sync.SyncDatabase
 import sh.transom.sync.Wake
+import sh.transom.writing.Contacts
 
 /**
  * What the app does as the one [session] it is signed in with: the [client] that speaks for it, the
@@ -96,6 +97,9 @@ class Account(
     val pictures = Pictures(client, File(context.cacheDir, PICTURES))
     private val problem = DeliveryProblem(context)
 
+    /** Whom this person can write to. */
+    internal val contacts = Contacts(client, store, session.name)
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** How many callers of [follow] are following now. */
@@ -123,6 +127,25 @@ class Account(
                 .distinctUntilChanged()
                 .collectLatest { following -> if (following) sync.follow() }
         }
+        // Each time the feed connects, the server can be reached, so what waits to be sent again is
+        // sent now. The contacts are asked for then too, so the phone has them when the person
+        // writes a message offline.
+        scope.launch {
+            sync.connected.collect { connected ->
+                if (connected) {
+                    send()
+                    contacts.refresh()
+                }
+            }
+        }
+    }
+
+    /**
+     * Asks WorkManager to send what is queued now, if anything is, rather than once an earlier
+     * try's backoff is over, or never, when the process ended before it asked.
+     */
+    suspend fun send() {
+        if (outbox.waits()) OutboxWorker.schedule(work)
     }
 
     /** The `@name` the session signs in as, without its `@`. */

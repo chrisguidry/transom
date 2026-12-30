@@ -4,9 +4,11 @@
 //! exchange that arrives for that identity, or for a group it is in,
 //! reaches a browser as a notification, and a second push clears it when
 //! the exchange ends anywhere, or when the identity reads it on any
-//! device. Each of those events wakes a phone, which syncs and shows or
+//! device. A reply reaches its sender's devices as an arrival does its
+//! recipients'. Each of those events wakes a phone, which syncs and shows or
 //! clears the notification itself.
 
+mod answering;
 mod clearing;
 mod delivery;
 pub(crate) mod devices;
@@ -28,9 +30,10 @@ use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
 use crate::app::{App, Failure};
-use crate::exchanges::message::Urgency;
+use crate::exchanges::message::{Message, Urgency};
 use crate::exchanges::records::{self, Exchange, State};
-use crate::identities::records as identities;
+use crate::identities::records::{self as identities, Identity};
+pub(crate) use answering::{replied, unanswered};
 pub(crate) use clearing::{gone, read_many, showing};
 use delivery::Push;
 pub(crate) use delivery::deliver_due;
@@ -100,7 +103,8 @@ pub(crate) fn router() -> Router<Arc<App>> {
 
 /// Pushes an exchange's arrival, or its end, to the devices of the
 /// identity it was sent to and of that identity's members, except its
-/// sender's, and wakes their phones, by queueing each in `pipe`.
+/// sender's, and wakes their phones, by queueing each in `pipe`. An end by
+/// a reply reaches the sender's own devices as an answer.
 pub(crate) async fn announce(
     app: &App,
     exchange: &Exchange,
@@ -110,6 +114,7 @@ pub(crate) async fn announce(
     let (payload, ttl) = if exchange.state == State::Open {
         (arrival(app, exchange).await?, arrival_ttl(exchange, now))
     } else if exchange.state.is_final() {
+        replied(app, exchange, pipe).await?;
         (json!({ "event": "ended", "id": exchange.id }), KEEP_ENDED)
     } else {
         return Ok(());
@@ -255,6 +260,21 @@ async fn notify(
 /// state is private. Its `Topic` replaces an arrival a push service still
 /// holds for a device that is offline.
 pub(crate) async fn read(app: &App, reader: &str, exchange: &Exchange) -> Result<(), Failure> {
+    let mut pipe = redis::pipe();
+    pipe.atomic();
+    reading(app, reader, exchange, &mut pipe).await?;
+    let mut connection = app.store.connection().await?;
+    pipe.query_async::<()>(&mut connection).await?;
+    Ok(())
+}
+
+/// Queues in `pipe` what [`read`] pushes.
+async fn reading(
+    app: &App,
+    reader: &str,
+    exchange: &Exchange,
+    pipe: &mut redis::Pipeline,
+) -> Result<(), Failure> {
     let payload = json!({ "event": "read", "id": exchange.id }).to_string();
     let push = Push {
         payload: &payload,
@@ -262,21 +282,8 @@ pub(crate) async fn read(app: &App, reader: &str, exchange: &Exchange) -> Result
         ttl: KEEP_ENDED,
         topic: &exchange.id,
     };
-    let mut pipe = redis::pipe();
-    pipe.atomic();
-    notify(
-        app,
-        reader,
-        exchange,
-        &push,
-        records::now(),
-        Priority::High,
-        &mut pipe,
-    )
-    .await?;
-    let mut connection = app.store.connection().await?;
-    pipe.query_async::<()>(&mut connection).await?;
-    Ok(())
+    let now = records::now();
+    notify(app, reader, exchange, &push, now, Priority::High, pipe).await
 }
 
 /// What a notification of an arrival shows: the summary, who sent it and
@@ -289,17 +296,8 @@ pub(crate) async fn read(app: &App, reader: &str, exchange: &Exchange) -> Result
 async fn arrival(app: &App, exchange: &Exchange) -> Result<Value, Failure> {
     let message = &exchange.message;
     let sender = identities::identity(&app.store, &exchange.sender).await?;
-    let from = sender
-        .display_name
-        .clone()
-        .unwrap_or_else(|| format!("@{}", sender.name));
+    let from = called(&sender);
     let body = message.body.as_deref().unwrap_or("");
-    let title = message
-        .summary
-        .as_deref()
-        .or_else(|| body.lines().next())
-        .filter(|title| !title.is_empty())
-        .unwrap_or("A new message");
     let choices: Vec<Value> = message
         .choices
         .iter()
@@ -309,8 +307,8 @@ async fn arrival(app: &App, exchange: &Exchange) -> Result<Value, Failure> {
     let mut payload = json!({
         "event": "received",
         "id": exchange.id,
-        "url": format!("{}/exchanges/{}", app.public_url.as_deref().unwrap_or(""), exchange.id),
-        "title": clip(title, SUMMARY),
+        "url": url(app, exchange),
+        "title": clip(title(message), SUMMARY),
         "body": clip(&format!("{from}: {body}"), BODY),
         "choices": choices,
         "urgency": message.urgency.as_str(),
@@ -328,6 +326,30 @@ async fn arrival(app: &App, exchange: &Exchange) -> Result<Value, Failure> {
         payload["icon"] = json!(icon);
     }
     Ok(payload)
+}
+
+/// What a notification calls `identity`: its display name, or its handle.
+fn called(identity: &Identity) -> String {
+    identity
+        .display_name
+        .clone()
+        .unwrap_or_else(|| format!("@{}", identity.name))
+}
+
+/// What a notification calls `message`: its summary, or the first line of
+/// its body.
+fn title(message: &Message) -> &str {
+    message
+        .summary
+        .as_deref()
+        .or_else(|| message.body.as_deref()?.lines().next())
+        .filter(|title| !title.is_empty())
+        .unwrap_or("A new message")
+}
+
+fn url(app: &App, exchange: &Exchange) -> String {
+    let origin = app.public_url.as_deref().unwrap_or("");
+    format!("{origin}/exchanges/{}", exchange.id)
 }
 
 /// `text`, cut to `most` characters, with an ellipsis when it was cut.

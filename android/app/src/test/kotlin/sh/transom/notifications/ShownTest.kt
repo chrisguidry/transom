@@ -6,6 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 import sh.transom.exchange.Reply
 import sh.transom.exchange.State
+import sh.transom.exchange.Urgency
 import sh.transom.sync.InboxEntry
 import sh.transom.sync.Sending
 import sh.transom.sync.exchange
@@ -13,9 +14,11 @@ import sh.transom.sync.exchange
 /** Which of @bob's exchanges have a notification, and what it shows. */
 class ShownTest {
     private val since = Instant.ofEpochSecond(100)
+    private val answers = Instant.ofEpochSecond(180)
     private val now = Instant.ofEpochSecond(200)
 
-    private fun InboxEntry.shown(posted: Notified? = null) = shown("bob", since, posted, now)
+    private fun InboxEntry.shown(posted: Notified? = null) =
+        shown("bob", since, answers, posted, now)
 
     private fun entry(
         question: Boolean = true,
@@ -85,6 +88,46 @@ class ShownTest {
     fun aQuestionBeforeItsDeadlineAsks() {
         val entry = entry(expires = 201)
         assertEquals(Shown.Asking(entry), entry.shown())
+    }
+
+    /** What Bob asked, answered by [by] at [at]. */
+    private fun answered(by: String = "@alice", at: Long = 190, read: Boolean? = false) =
+        entry(
+            from = "@bob",
+            state = State.REPLIED,
+            read = read,
+            reply = Reply(text = "Yes", by = by, at = Instant.ofEpochSecond(at)),
+        )
+
+    @Test
+    fun anAnswerToWhatBobAskedShows() {
+        val entry = answered()
+        assertEquals(Shown.Answered(entry, entry.exchange.reply!!), entry.shown())
+    }
+
+    @Test
+    fun anAnswerFromBeforeTheAppNotifiedOfThemDoesNot() = assertNull(answered(at = 179).shown())
+
+    @Test
+    fun anAnswerPostedBeforeStillShows() {
+        val entry = answered(at = 179)
+        assertEquals(
+            Shown.Answered(entry, entry.exchange.reply!!),
+            entry.shown(Notified("x")),
+        )
+    }
+
+    @Test fun aReadAnswerDoesNot() = assertNull(answered(read = true).shown())
+
+    @Test fun anAnswerTheServerSaysIsNoNewsDoesNot() = assertNull(answered(read = null).shown())
+
+    @Test fun bobsOwnAnswerDoesNot() = assertNull(answered(by = "@bob").shown())
+
+    @Test
+    fun anAnswerToAVeryLowMessageDoesNot() {
+        val entry = answered()
+        val message = entry.exchange.message.copy(urgency = Urgency.VERY_LOW)
+        assertNull(entry.copy(exchange = entry.exchange.copy(message = message)).shown())
     }
 
     @Test fun whatBobSentDoesNot() = assertNull(entry(from = "@bob").shown())

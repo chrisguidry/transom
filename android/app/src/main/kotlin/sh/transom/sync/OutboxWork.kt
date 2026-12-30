@@ -25,13 +25,15 @@ class OutboxWorker(
     override suspend fun doWork(): Result = if (deliver()) Result.success() else Result.retry()
 
     companion object {
-        /** The name of the outbox's work, of which WorkManager keeps one chain. */
+        /** The name of the outbox's work, of which WorkManager keeps one. */
         const val NAME = "outbox"
 
         /**
-         * Asks [workManager] to deliver the outbox once the phone is online, after any delivery
-         * already asked for. Each run sends everything queued when it starts, so appending one
-         * means a reply queued while another run is sending is sent too.
+         * Asks [workManager] to deliver the outbox once the phone is online, in place of any
+         * delivery already asked for. Each run sends everything queued when it starts, so one that
+         * waits to try again has nothing the new one does not send, and nothing waits out its
+         * backoff. One that is sending finishes in the account's scope, and the new one runs after
+         * it, as [Outbox.deliver] says, and sends what was queued meanwhile.
          */
         fun schedule(workManager: WorkManager) {
             val request =
@@ -39,7 +41,7 @@ class OutboxWorker(
                     .setConstraints(Constraints(requiredNetworkType = NetworkType.CONNECTED))
                     .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                     .build()
-            workManager.enqueueUniqueWork(NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+            workManager.enqueueUniqueWork(NAME, ExistingWorkPolicy.REPLACE, request)
         }
     }
 }

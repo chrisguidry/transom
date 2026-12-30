@@ -83,7 +83,17 @@ class Markdown(
         return Body(reading.blocks(parser.parse(markdown)), reading.placed)
     }
 
-    private inner class Reading(private val attachments: List<Attachment>) {
+    /**
+     * A reply's text, rendered as a body is, except that each line break in it is kept: people
+     * write a reply as plain text, in a box that shows it so.
+     */
+    fun reply(markdown: String): List<Block> =
+        Reading(emptyList(), softBreak = '\n').blocks(parser.parse(markdown))
+
+    private inner class Reading(
+        private val attachments: List<Attachment>,
+        private val softBreak: Char = ' ',
+    ) {
         val placed = linkedSetOf<String>()
 
         fun blocks(parent: Node): List<Block> = children(parent).flatMap(::block)
@@ -160,7 +170,7 @@ class Markdown(
                 is Text -> append(node.literal)
                 is Code -> withStyle(code) { append(node.literal) }
                 is HtmlInline -> append(node.literal)
-                is SoftLineBreak -> append(' ')
+                is SoftLineBreak -> append(softBreak)
                 is HardLineBreak -> append('\n')
                 is Emphasis -> withStyle(Italic) { inlines(node) }
                 is StrongEmphasis -> withStyle(Bold) { inlines(node) }

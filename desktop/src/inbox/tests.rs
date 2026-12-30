@@ -1,5 +1,5 @@
 use super::*;
-use crate::exchange::testing::{end, exchange, ongoing, question};
+use crate::exchange::testing::{end, exchange, ongoing, question, reply};
 
 fn entry(exchange: Exchange) -> Entry {
     Entry {
@@ -304,4 +304,53 @@ fn its_sender_and_its_recipients_may_end_a_situation_while_it_goes_on_once() {
     let ended = end(hot.exchange, "2026-11-19T12:30:00Z", "sender");
     assert!(!entry(ended).can_end("@bob"));
     assert!(!entry(exchange("b")).can_end("@bob"));
+}
+
+/// What `@alice` asked `@bob`, answered by him at 12:05 and not read by
+/// her.
+fn answered(id: &str) -> Entry {
+    let mut exchange = question(id, &[]);
+    exchange.reply = Some(reply("@bob", None, Some("Two releases")));
+    exchange.state = State::Replied;
+    entry(exchange)
+}
+
+#[test]
+fn an_answer_is_unread_for_whoever_asked_and_no_one_else() {
+    let news = answered("a");
+    assert_eq!(news.unread_answer("@alice"), news.exchange.reply.as_ref());
+    assert_eq!(news.unread_answer("@bob"), None);
+    let mut read = answered("a");
+    read.read = Some(true);
+    let mut own = answered("a");
+    own.exchange.reply = Some(reply("@alice", None, Some("Never mind")));
+    let waiting = entry(question("a", &[]));
+    for entry in [read, own, waiting] {
+        assert_eq!(entry.unread_answer("@alice"), None);
+    }
+}
+
+#[test]
+fn an_unread_answer_moves_its_row_up_and_keeps_a_row_of_its_own() {
+    let keyed = |mut entry: Entry| {
+        entry.exchange.message.key = Some("disk".to_owned());
+        entry
+    };
+    let mut later = exchange("c");
+    later.from = "@carol".to_owned();
+    later.created = "2026-11-19T12:03:00Z".parse().unwrap();
+    let entries = [entry(later), keyed(answered("a")), keyed(answered("b"))];
+    let inbox = Inbox::of("@alice", &entries, now());
+    let rows: Vec<Vec<String>> = inbox.unread.iter().map(Listing::ids).collect();
+    assert_eq!(rows, [["a"], ["b"], ["c"]]);
+}
+
+#[test]
+fn an_answered_situation_keeps_its_own_row() {
+    let mut hot = answered("a");
+    hot.exchange.ongoing = true;
+    hot.exchange.state = State::Open;
+    assert!(hot.unread_answer("@alice").is_some());
+    assert_eq!(hot.news("@alice"), None);
+    assert_eq!(hot.changed("@alice"), hot.exchange.updated());
 }

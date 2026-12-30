@@ -157,7 +157,7 @@ to the first and exits.
 | What | Where |
 |---|---|
 | The session's token | The Secret Service's default collection, under `application=sh.transom` |
-| Replies and read marks not sent yet | `$XDG_STATE_HOME/transom/outbox.json` |
+| Messages, replies, and read marks not sent yet | `$XDG_STATE_HOME/transom/outbox.json` |
 | This computer's device id | `$XDG_STATE_HOME/transom/device` |
 | The notifications it is showing | `$XDG_STATE_HOME/transom/notified.json` |
 | Preferences | `$XDG_CONFIG_HOME/transom/settings.json` |
@@ -168,7 +168,7 @@ Signing out forgets the token, the outbox, and the pictures, and keeps
 the device id, so signing in again registers the same device.
 When the server ends the session, such as when this computer is
 forgotten on the devices page, the app signs out the same way, and a
-notification says so and how many replies were not sent.
+notification says so and how many messages and replies were not sent.
 
 ## Testing against a desktop that is not yours
 

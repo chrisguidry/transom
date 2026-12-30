@@ -12,15 +12,21 @@ import sh.transom.exchange.TransomJson
 import sh.transom.notifications.Notified
 import sh.transom.notifications.NotifiedDao
 import sh.transom.notifications.Notifying
+import sh.transom.writing.Contact
+import sh.transom.writing.ContactDao
+import sh.transom.writing.QueuedMessage
+import sh.transom.writing.UnsentDao
 
 /**
- * The phone's copy of the server: the exchanges as it last described them, what is queued to send
- * to it, this phone's device id, and the notifications it has posted.
+ * The phone's copy of the server: the exchanges as it last described them, whom this person can
+ * write to, what is queued to send to it, this phone's device id, and the notifications it has
+ * posted.
  *
  * Version 2 adds the notifications' tables, version 3 the tag and the repeats of each notification,
- * version 4 the replies that were not used, and version 5 the revision each notification sounded
- * for and last showed, the revision a queued reply answers, and the queued ends, each made by
- * Room's automatic migration from the schemas in `schemas/`.
+ * version 4 the replies that were not used, version 5 the revision each notification sounded for
+ * and last showed, the revision a queued reply answers, and the queued ends, and version 6 the
+ * contacts, the queued messages, and when answers became news and which one each notification
+ * showed, each made by Room's automatic migration from the schemas in `schemas/`.
  */
 @Database(
     entities =
@@ -30,17 +36,20 @@ import sh.transom.notifications.Notifying
             QueuedRead::class,
             QueuedEnd::class,
             LostReply::class,
+            QueuedMessage::class,
+            Contact::class,
             ThisDevice::class,
             Notified::class,
             Notifying::class,
         ],
-    version = 5,
+    version = 6,
     autoMigrations =
         [
             AutoMigration(from = 1, to = 2),
             AutoMigration(from = 2, to = 3),
             AutoMigration(from = 3, to = 4),
             AutoMigration(from = 4, to = 5),
+            AutoMigration(from = 5, to = 6),
         ],
 )
 @TypeConverters(ExchangeText::class)
@@ -50,6 +59,10 @@ abstract class SyncDatabase : RoomDatabase() {
     internal abstract fun queue(): QueueDao
 
     internal abstract fun lost(): LostDao
+
+    internal abstract fun unsent(): UnsentDao
+
+    internal abstract fun contacts(): ContactDao
 
     internal abstract fun device(): DeviceDao
 

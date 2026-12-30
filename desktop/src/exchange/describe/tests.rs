@@ -16,6 +16,10 @@ fn the_first_line_loses_its_markdown() {
     assert_eq!(first_line("**94%** full\nand rising"), "94% full");
     assert_eq!(first_line("- one\n- two"), "one");
     assert_eq!(first_line("[the run](https://ci) failed"), "the run failed");
+    assert_eq!(
+        first_line("```\n\n2 failed\n3 passed\n```\nSee above."),
+        "2 failed"
+    );
     assert_eq!(first_line(""), "");
 }
 
@@ -240,4 +244,68 @@ fn an_end_by_hand_names_who_it_ends_for() {
     hot.to = "@homelab".to_owned();
     hot.to_group = true;
     assert_eq!(end_for(&hot), "End for everyone in @homelab?");
+}
+
+/// What `@alice` asked `@bob`, which he answered with `text`, as she has
+/// it.
+fn answer(text: &str) -> Entry {
+    let mut exchange = question("a", &[]);
+    exchange.state = State::Replied;
+    exchange.reply = Some(reply("@bob", None, Some(text)));
+    entry(exchange)
+}
+
+fn line(entry: &Entry, me: &str) -> String {
+    let now = "2026-11-19T13:00:00Z".parse().unwrap();
+    row_meta(entry, me, now, &TimeZone::UTC, 0)
+}
+
+#[test]
+fn an_unread_answer_titles_its_row_over_what_was_asked() {
+    let entry = answer("**Two** releases\n\n- 2.4");
+    let (title, under) = row_lines(&entry, "@alice");
+    assert_eq!(title, "@bob answered: Two releases");
+    assert_eq!(under, "Summary of a");
+    assert_eq!(line(&entry, "@alice"), "To @bob");
+}
+
+#[test]
+fn a_read_answer_is_said_after_whom_the_message_went_to() {
+    let mut entry = answer("Two releases\nand a fix");
+    entry.read = Some(true);
+    let (title, _) = row_lines(&entry, "@alice");
+    assert_eq!(title, "Summary of a");
+    assert_eq!(
+        line(&entry, "@alice"),
+        "To @bob · @bob answered: Two releases"
+    );
+}
+
+#[test]
+fn an_answered_situation_says_who_answered_beside_how_long() {
+    let mut entry = answer("Clean it");
+    entry.exchange.state = State::Open;
+    entry.exchange.ongoing = true;
+    assert_eq!(
+        line(&entry, "@alice"),
+        "To @bob · @bob answered: Clean it · for 1h"
+    );
+}
+
+#[test]
+fn a_long_answer_is_cut() {
+    let entry = answer(&"x".repeat(200));
+    let answer = entry.exchange.reply.as_ref().unwrap();
+    assert_eq!(said_in_short(&entry.exchange, answer).chars().count(), 121);
+}
+
+#[test]
+fn a_held_message_says_to_its_sender_whom_it_waits_for() {
+    let mut held_back = exchange("a");
+    held_back.state = State::Pending;
+    held_back.to_name = Some("Bob".to_owned());
+    let waits = "Your message waits until Bob allows you.";
+    assert_eq!(held(&held_back, "@alice").as_deref(), Some(waits));
+    assert_eq!(held(&held_back, "@bob"), None);
+    assert_eq!(held(&exchange("a"), "@alice"), None);
 }

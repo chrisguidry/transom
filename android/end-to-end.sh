@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The end-to-end test: a person signs in to the app on an emulator through
-# the Custom Tab, and answers a question from its notification.
+# the Custom Tab, answers a question from its notification, and asks one
+# from the app, whose answer comes as a notification.
 #
 # This script runs the servers on this machine: test-issuer and transom,
 # with its keys under a prefix of this run's own in a Redis that test-redis

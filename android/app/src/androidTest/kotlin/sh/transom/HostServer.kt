@@ -74,6 +74,26 @@ class HostServer {
         call("PUT", "/exchanges/$id/reply", recipientToken, """{"choice": "allow"}""")
     }
 
+    /**
+     * The id of the one open question that [to], as `@name`, the holder of [token], has from
+     * [from], or `null` while there is none.
+     */
+    fun question(to: String, token: String, from: String): String? =
+        Json.parseToJsonElement(call("GET", "/$to/exchanges?state=open&question=true", token))
+            .jsonObject
+            .getValue("exchanges")
+            .jsonArray
+            .map { it.jsonObject }
+            .singleOrNull { it.getValue("from").jsonPrimitive.content == from }
+            ?.getValue("id")
+            ?.jsonPrimitive
+            ?.content
+
+    /** Answers exchange [id] with [text] as the holder of [token]. */
+    fun reply(id: String, token: String, text: String) {
+        call("PUT", "/exchanges/$id/reply", token, """{"text": "$text"}""")
+    }
+
     /** Exchange [id] as the holder of [token] reads it from transom. */
     fun exchange(id: String, token: String): JsonObject =
         Json.parseToJsonElement(call("GET", "/exchanges/$id", token)).jsonObject

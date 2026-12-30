@@ -24,7 +24,8 @@ import sh.transom.settings.Preferences
 
 /**
  * The whole path a person takes, on a phone: they sign in through the Custom Tab, leave the app,
- * and answer a question from its notification, and the asker sees their choice on the server.
+ * and answer a question from its notification, and the asker sees their choice on the server. Then
+ * they ask something back from the app, and the answer reaches them as a notification.
  *
  * It runs on an emulator against the servers `end-to-end.sh` starts, never under `./gradlew check`.
  */
@@ -35,7 +36,7 @@ class EndToEndTest {
     private val host = HostServer()
 
     @Test
-    fun aQuestionIsAnsweredFromItsNotification() {
+    fun aQuestionIsAnsweredFromItsNotificationAndAnotherIsAsked() {
         val asker = host.tokenFor("asker")
         host.accept(PERSON, host.tokenFor(PERSON), asker)
         prepare()
@@ -60,6 +61,35 @@ class EndToEndTest {
                 reply?.getValue("choice")?.jsonPrimitive?.content == "deploy"
         }
         await("the notification to clear") { notifications().none { it.tag == id } }
+
+        shell("cmd statusbar collapse")
+        val asked = ask("@asker", "What changed overnight?", asker)
+        leave()
+        host.reply(asked, asker, "Two **fixes**.")
+        await("the answer's notification") { notifications().any { it.tag == asked } }
+        inTheShade(By.text("Two fixes.")).click()
+        awaitObject(By.pkg(context.packageName).text("What changed overnight?"))
+        awaitObject(By.pkg(context.packageName).text("Two fixes."))
+        await("the answer's notification to clear") { notifications().none { it.tag == asked } }
+    }
+
+    /**
+     * Writes [text] in the app to the contact shown as [to], whose token is [token], and returns
+     * the id of the exchange that they find in their list.
+     */
+    private fun ask(to: String, text: String, token: String): String {
+        launch()
+        tap("New message")
+        tap(to)
+        // Compose puts a box's label on a child of the node that takes the text.
+        awaitObject(By.clazz("android.widget.EditText").hasChild(By.desc("Message"))).text = text
+        press("Send")
+        var id: String? = null
+        await("$to to have the message") {
+            id = host.question(to, token, from = "@$PERSON")
+            id != null
+        }
+        return checkNotNull(id)
     }
 
     /** Closes the shade, which would otherwise cover the app in the next run on this emulator. */
@@ -122,26 +152,39 @@ class EndToEndTest {
      * transom sends the Custom Tab to the App Link, which brings the app back to its inbox.
      */
     private fun signIn() {
-        val launch =
-            checkNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-        context.startActivity(launch)
+        launch()
         awaitObject(By.clazz("android.widget.EditText")).text = host.url
         press("Continue")
         press("Continue with Test issuer")
         awaitObject(By.pkg(context.packageName).text("@$PERSON"))
     }
 
-    /**
-     * Taps what shows [text] once its window is the one on top where the tap lands, and goes on
-     * once it is gone from the screen. A tap goes to whichever window is on top at its point, and a
-     * System UI that restarts, after [closeErrorDialogs] closed it or after Android closed it for
-     * not answering, adds its notification shade over the screen for a few seconds as it starts. A
-     * tap in those seconds lands on the shade, and the app or the Custom Tab never sees it.
-     */
+    /** Opens the app at its first screen. */
+    private fun launch() {
+        val launch =
+            checkNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        context.startActivity(launch)
+    }
+
+    /** Does a [tap] on what shows [text], and goes on once it is gone from the screen. */
     private fun press(text: String) {
-        val selector = By.text(text)
-        awaitObject(selector)
+        tap(text)
+        check(device.wait(Until.gone(By.text(text)), WAIT_MS) == true) {
+            "$text was still on screen ${WAIT_MS / 1000} seconds after its tap. " +
+                "The screen:\n${screen()}"
+        }
+    }
+
+    /**
+     * Taps what shows [text] once its window is the one on top where the tap lands. A tap goes to
+     * whichever window is on top at its point, and a System UI that restarts, after
+     * [closeErrorDialogs] closed it or after Android closed it for not answering, adds its
+     * notification shade over the screen for a few seconds as it starts. A tap in those seconds
+     * lands on the shade, and the app or the Custom Tab never sees it.
+     */
+    private fun tap(text: String) {
+        awaitObject(By.text(text))
         var point = Point()
         await("$text to be on top of the screen") {
             val node = clickable(text) ?: return@await false
@@ -150,10 +193,6 @@ class EndToEndTest {
             onTop(node.windowId, point)
         }
         device.click(point.x, point.y)
-        check(device.wait(Until.gone(selector), WAIT_MS) == true) {
-            "$text was still on screen ${WAIT_MS / 1000} seconds after its tap. " +
-                "The screen:\n${screen()}"
-        }
     }
 
     /**

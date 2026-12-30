@@ -20,7 +20,7 @@ pub(crate) fn router() -> Router<Arc<App>> {
 
 /// Every file a page is built from or loads, by its path under `server/`'s
 /// `templates/` or `server/src/web/`, with its contents.
-const SOURCES: [(&str, &str); 21] = [
+const SOURCES: [(&str, &str); 23] = [
     (
         "static/htmx-2.0.11.min.js",
         include_str!("static/htmx-2.0.11.min.js"),
@@ -43,6 +43,7 @@ const SOURCES: [(&str, &str); 21] = [
         "static/transom.webmanifest",
         include_str!("static/transom.webmanifest"),
     ),
+    ("static/writing.js", include_str!("static/writing.js")),
     (
         "templates/badge.html",
         include_str!("../../templates/badge.html"),
@@ -86,6 +87,10 @@ const SOURCES: [(&str, &str); 21] = [
     (
         "templates/situation.html",
         include_str!("../../templates/situation.html"),
+    ),
+    (
+        "templates/writing.html",
+        include_str!("../../templates/writing.html"),
     ),
 ];
 

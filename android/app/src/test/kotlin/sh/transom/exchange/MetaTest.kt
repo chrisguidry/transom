@@ -26,6 +26,8 @@ class MetaTest(private val entry: InboxEntry, private val line: String) {
             reply: Reply? = null,
             sending: Sending? = null,
             lost: Sending? = null,
+            read: Boolean = false,
+            ongoing: Boolean = false,
         ) =
             InboxEntry(
                 Exchange(
@@ -40,8 +42,9 @@ class MetaTest(private val entry: InboxEntry, private val line: String) {
                     created = at,
                     message = Message(summary = "x", choices = choices),
                     reply = reply,
+                    ongoing = ongoing,
                 ),
-                false,
+                read,
                 sending,
                 lost,
             )
@@ -118,7 +121,39 @@ class MetaTest(private val entry: InboxEntry, private val line: String) {
                     entry(State.PENDING, from = "@bob", to = "@claude"),
                     "To @claude · Waiting to be accepted",
                 ),
+                arrayOf<Any>(entry(State.PENDING), "Alertmanager · Waiting to be accepted"),
                 arrayOf<Any>(entry(from = "@bob", to = "@claude"), "To @claude"),
+                arrayOf<Any>(
+                    entry(
+                        State.REPLIED,
+                        true,
+                        from = "@bob",
+                        to = "@claude",
+                        reply = Reply(text = "Done", by = "@claude", at = at),
+                    ),
+                    "To @claude",
+                ),
+                arrayOf<Any>(
+                    entry(
+                        State.REPLIED,
+                        true,
+                        from = "@bob",
+                        to = "@claude",
+                        reply = Reply(text = "- **Two** fixes\n- Tests", by = "@claude", at = at),
+                        read = true,
+                    ),
+                    "To @claude · @claude answered: Two fixes",
+                ),
+                arrayOf<Any>(
+                    entry(
+                        question = true,
+                        from = "@bob",
+                        to = "@claude",
+                        reply = Reply(choice = "raise", by = "@claude", at = at),
+                        ongoing = true,
+                    ),
+                    "To @claude · @claude answered: Raise and restart",
+                ),
             )
     }
 }

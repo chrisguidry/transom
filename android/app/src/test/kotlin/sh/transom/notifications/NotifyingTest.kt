@@ -75,6 +75,17 @@ class NotifyingTest {
     }
 
     @Test
+    fun markingAQuestionUnreadAgainMakesNoSound() {
+        val id = ask()
+        awaitPosted(id)
+        val account = app.account()!!
+        account.background { account.outbox.markAll(listOf(id)) }
+        awaitCleared(id)
+        account.background { account.outbox.mark(id, read = false) }
+        assertTrue(awaitPosted(id).silent)
+    }
+
+    @Test
     fun replyComesFirstWithThePromptAndTheChoicesAsChips() {
         val id =
             ask(

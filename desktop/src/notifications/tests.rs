@@ -243,14 +243,16 @@ fn an_action_survives_the_trip_through_the_server() {
 }
 
 #[test]
-fn the_signed_out_notification_counts_the_replies_not_sent() {
+fn the_signed_out_notification_counts_what_was_not_sent() {
     let cases = [
-        (0, ""),
-        (1, "1 reply wasn't sent."),
-        (3, "3 replies weren't sent."),
+        ((0, 0), ""),
+        ((1, 0), "1 reply wasn't sent."),
+        ((3, 0), "3 replies weren't sent."),
+        ((0, 2), "2 messages weren't sent."),
+        ((1, 1), "1 reply wasn't sent. 1 message wasn't sent."),
     ];
-    for (dropped, said) in cases {
-        let notification = signed_out(dropped);
+    for ((replies, messages), said) in cases {
+        let notification = signed_out(replies, messages);
         assert_eq!(notification.tag, SIGNED_OUT);
         assert_eq!(notification.title, "transom signed you out");
         assert_eq!(

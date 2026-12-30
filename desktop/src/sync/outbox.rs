@@ -1,4 +1,4 @@
-//! Replies, ends, and read marks this person made here, kept in a file
+//! Messages, replies, ends, and read marks this person made here, kept in a file
 //! until the server has them, so an answer clicked while the network is
 //! away is never lost.
 
@@ -13,6 +13,7 @@ use super::client::{Client, Failure, Replied};
 const STALE: &str = "The message changed first; answer again";
 use crate::exchange::{Exchange, Reply};
 use crate::inbox::Sending;
+use crate::writing::Message;
 
 /// Where a reply was made, which decides how a lost one is told: a
 /// window shows it, and anything else needs a notification.
@@ -47,16 +48,8 @@ pub enum Queued {
     End {
         exchange: String,
     },
-}
-
-impl Queued {
-    pub fn exchange(&self) -> &str {
-        match self {
-            Self::Reply { exchange, .. } | Self::Read { exchange, .. } | Self::End { exchange } => {
-                exchange
-            }
-        }
-    }
+    /// A message this person wrote.
+    Message(Message),
 }
 
 /// What the server made of one queued thing.
@@ -77,6 +70,11 @@ pub enum Settled {
     /// The exchange ended, as the server now has it, or had already
     /// ended when the server took the end.
     Ended(Option<Box<Exchange>>),
+    /// The message with this key is an exchange now.
+    Sent {
+        key: String,
+        exchange: Box<Exchange>,
+    },
     /// The server refused it in a way it would refuse again, such as a
     /// reply to an exchange that expired.
     Refused(String),
@@ -92,12 +90,17 @@ pub struct Outbox {
 
 impl Outbox {
     /// The outbox kept at `path`, with whatever it held when the app last
-    /// stopped. A file that cannot be read is an empty outbox.
+    /// stopped. A file that cannot be read is an empty outbox, and an item
+    /// that cannot is left out.
     pub fn open(path: &Path) -> Self {
-        let queued = std::fs::read(path)
+        let items: Vec<serde_json::Value> = std::fs::read(path)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
+        let queued = items
+            .into_iter()
+            .filter_map(|item| serde_json::from_value(item).ok())
+            .collect();
         Self {
             path: path.to_owned(),
             queued,
@@ -106,6 +109,60 @@ impl Outbox {
 
     pub fn queued(&self) -> &[Queued] {
         &self.queued
+    }
+
+    /// What to send: everything but the messages the server refused.
+    pub fn due(&self) -> Vec<Queued> {
+        let refused = |queued: &&Queued| matches!(queued, Queued::Message(message) if message.refused.is_some());
+        self.queued
+            .iter()
+            .filter(|queued| !refused(queued))
+            .cloned()
+            .collect()
+    }
+
+    /// The messages that are not sent, in the order they were written.
+    pub fn messages(&self) -> impl Iterator<Item = &Message> {
+        self.queued.iter().filter_map(|queued| match queued {
+            Queued::Message(message) => Some(message),
+            _ => None,
+        })
+    }
+
+    /// Keeps the message with `key` for the person to change or drop,
+    /// since the server refused it for `reason`.
+    pub fn refuse(&mut self, key: &str, reason: String) {
+        self.change(key, |message| message.refused = Some(reason));
+    }
+
+    /// Records that a try to send the message with `key` failed.
+    pub fn tried(&mut self, key: &str) {
+        self.change(key, |message| message.tried = true);
+    }
+
+    /// Keeps `message` in place of the one with its key.
+    pub fn rewrite(&mut self, message: Message) {
+        let key = message.key.clone();
+        self.change(&key, |kept| *kept = message);
+    }
+
+    /// Makes `change` to the message with `key`, if it is still here.
+    fn change(&mut self, key: &str, change: impl FnOnce(&mut Message)) {
+        let message = self.queued.iter_mut().find_map(|queued| match queued {
+            Queued::Message(message) if message.key == key => Some(message),
+            _ => None,
+        });
+        if let Some(message) = message {
+            change(message);
+            self.save();
+        }
+    }
+
+    /// Drops the message with `key`.
+    pub fn drop_message(&mut self, key: &str) {
+        self.queued
+            .retain(|queued| !matches!(queued, Queued::Message(message) if message.key == key));
+        self.save();
     }
 
     /// The reply queued for `exchange`, if there is one.
@@ -154,13 +211,20 @@ impl Outbox {
                     return;
                 }
             }
+            Queued::Message(_) => {}
         }
         self.queued.push(item);
         self.save();
     }
 
-    /// Takes `item` off the queue, once the server has settled it.
+    /// Takes `item` off the queue, once the server has settled it. A
+    /// message goes by its key, since the queue's may say by now that it
+    /// was tried.
     pub fn sent(&mut self, item: &Queued) {
+        if let Queued::Message(message) = item {
+            self.drop_message(&message.key);
+            return;
+        }
         self.queued.retain(|queued| queued != item);
         self.save();
     }
@@ -187,6 +251,25 @@ impl Outbox {
     }
 }
 
+/// A run of the outbox that stopped short, at a failure to try again
+/// after.
+#[derive(Debug)]
+pub struct Stopped {
+    pub failure: Failure,
+    /// The key of the message that the failed try was of, if it was of
+    /// one.
+    pub message: Option<String>,
+}
+
+impl From<Failure> for Stopped {
+    fn from(failure: Failure) -> Self {
+        Self {
+            failure,
+            message: None,
+        }
+    }
+}
+
 /// Sends `items` as `me`, in order, and reports each the server settled.
 /// It stops at the first one that has to be sent again later, because the
 /// server could not be reached or failed for now, and returns that
@@ -198,10 +281,18 @@ pub async fn deliver(
     me: &str,
     items: Vec<Queued>,
     mut settled: impl FnMut(Queued, Settled),
-) -> Result<(), Failure> {
-    let (reads, rest): (Vec<Queued>, Vec<Queued>) = items
-        .into_iter()
-        .partition(|item| matches!(item, Queued::Read { read: true, .. }));
+) -> Result<(), Stopped> {
+    let mut reads = Vec::new();
+    let mut rest = Vec::new();
+    for item in items {
+        match item {
+            Queued::Read {
+                exchange,
+                read: true,
+            } => reads.push(exchange),
+            item => rest.push(item),
+        }
+    }
     for item in rest {
         let outcome = match &item {
             Queued::Reply {
@@ -230,34 +321,48 @@ pub async fn deliver(
                 client.mark(exchange, me, *read).await.map(|()| marked)
             }
             Queued::End { exchange } => client.end(exchange).await.map(Settled::Ended),
+            Queued::Message(message) => client.write(message).await.map(|exchange| Settled::Sent {
+                key: message.key.clone(),
+                exchange,
+            }),
         };
         match outcome {
             Ok(outcome) => settled(item, outcome),
-            Err(failure) if failure.later() => return Err(failure),
-            Err(failure) => settled(item, Settled::Refused(failure.to_string())),
+            Err(failure) if failure.later() => {
+                let message = match item {
+                    Queued::Message(message) => Some(message.key),
+                    _ => None,
+                };
+                return Err(Stopped { failure, message });
+            }
+            Err(failure) => {
+                let reason = match (&item, failure) {
+                    // The message's own page says that it was refused.
+                    (Queued::Message(_), Failure::Refused { reason, .. }) => reason,
+                    (_, failure) => failure.to_string(),
+                };
+                settled(item, Settled::Refused(reason));
+            }
         }
     }
     if !reads.is_empty() {
-        let ids: Vec<String> = reads
-            .iter()
-            .map(|item| item.exchange().to_owned())
-            .collect();
-        match client.mark_read(me, &ids).await {
-            Ok(()) => {
-                for item in reads {
-                    let marked = Settled::Marked {
-                        exchange: item.exchange().to_owned(),
-                        read: true,
-                    };
-                    settled(item, marked);
-                }
-            }
-            Err(failure) if failure.later() => return Err(failure),
-            Err(failure) => {
-                for item in reads {
-                    settled(item, Settled::Refused(failure.to_string()));
-                }
-            }
+        let marked = match client.mark_read(me, &reads).await {
+            Err(failure) if failure.later() => return Err(failure.into()),
+            marked => marked,
+        };
+        for exchange in reads {
+            let item = Queued::Read {
+                exchange: exchange.clone(),
+                read: true,
+            };
+            let outcome = match &marked {
+                Ok(()) => Settled::Marked {
+                    exchange,
+                    read: true,
+                },
+                Err(failure) => Settled::Refused(failure.to_string()),
+            };
+            settled(item, outcome);
         }
     }
     Ok(())

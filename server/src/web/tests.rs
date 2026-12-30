@@ -374,6 +374,7 @@ async fn serves_its_static_files() {
         ("transom.js", "text/javascript"),
         ("notifications.js", "text/javascript"),
         ("ongoing.js", "text/javascript"),
+        ("writing.js", "text/javascript"),
         ("transom.css", "text/css"),
         ("transom.svg", "image/svg+xml"),
         ("transom.webmanifest", "application/manifest+json"),

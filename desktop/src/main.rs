@@ -18,6 +18,7 @@ mod testserver;
 mod theme;
 mod tray;
 mod window;
+mod writing;
 
 use std::cell::RefCell;
 use std::path::PathBuf;

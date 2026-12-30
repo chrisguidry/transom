@@ -86,6 +86,7 @@ impl<N: Notifier, T: Tray> Account<N, T> {
             Some(me) => Menu::of(
                 me,
                 &entries,
+                self.outbox.messages(),
                 &Inbox::of(me, &entries, now),
                 self.preferences.notifications,
                 self.connection.connected,
@@ -109,6 +110,9 @@ impl<N: Notifier, T: Tray> Account<N, T> {
         self.snapshots.send_replace(Arc::new(Snapshot {
             phase,
             entries,
+            unsent: self.outbox.messages().cloned().collect(),
+            sent: self.sent.clone(),
+            stalled: self.retry.stalled(),
             loaded: self.connection.loaded,
             connected: self.connection.connected,
             heard: self.connection.last_heard,

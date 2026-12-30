@@ -300,6 +300,8 @@ kover {
                     "sh.transom.sync.*_Impl$*",
                     "sh.transom.notifications.*_Impl",
                     "sh.transom.notifications.*_Impl$*",
+                    "sh.transom.writing.*_Impl",
+                    "sh.transom.writing.*_Impl$*",
                 )
             }
         }

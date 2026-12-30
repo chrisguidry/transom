@@ -1,6 +1,6 @@
 //! Marking many exchanges read at once, at `POST /@{name}/read`: the
-//! exchanges a list names, or every one the caller received up to a time.
-//! Each read reaches the caller's feeds as a single read does, and each of
+//! exchanges a list names, or every one the caller received up to a time,
+//! with each answer to what the caller sent that came by then. Each read reaches the caller's feeds as a single read does, and each of
 //! the caller's devices hears of them all at once.
 
 use std::collections::HashSet;
@@ -16,8 +16,8 @@ use redis::AsyncCommands;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::records::{self, Found};
-use super::{changes, is_recipient};
+use super::records::{self, Exchange, Found};
+use super::{changes, has_read_state};
 use crate::app::{App, Failure};
 use crate::identities::caller;
 use crate::identities::records::{self as identities, Identity};
@@ -31,7 +31,8 @@ pub(crate) struct Marking {
     /// The ids of the exchanges to mark read.
     exchanges: Option<Vec<String>>,
     /// A time, such as 2026-11-05T12:00:00Z: every exchange you received
-    /// up to then is marked read.
+    /// up to then is marked read, and every one you sent that was answered
+    /// by then.
     before: Option<String>,
 }
 
@@ -111,7 +112,7 @@ pub(crate) async fn mark(
     if name != me.name {
         return Err(Failure::new(
             StatusCode::FORBIDDEN,
-            "read state is private to each recipient",
+            "read state is private to each reader",
         ));
     }
     let marking =
@@ -122,7 +123,7 @@ pub(crate) async fn mark(
 
 /// Marks what `marking` names read for `reader`, and returns the ids it
 /// changed. An exchange already read is left out, and so is one that
-/// `reader` did not receive, as for a single read, which refuses it.
+/// `reader` has no read state on, as for a single read, which refuses it.
 pub(crate) async fn mark_read(
     app: &App,
     reader: &Identity,
@@ -131,15 +132,16 @@ pub(crate) async fn mark_read(
     let which = marking
         .which()
         .map_err(|reason| Failure::new(StatusCode::BAD_REQUEST, reason))?;
-    let named = match which {
-        Which::Listed(ids) => ids,
-        Which::Before(before) => received_before(app, reader, before).await?,
+    let (named, before) = match which {
+        Which::Listed(ids) => (ids, i64::MAX),
+        Which::Before(before) => (made_before(app, reader, before).await?, before),
     };
     let mut seen = HashSet::new();
     let mut exchanges = Vec::new();
     for id in named.into_iter().filter(|id| seen.insert(id.clone())) {
         if let Found::Exchange(exchange) = records::load(&app.store, &id).await?
-            && is_recipient(app, &exchange, &reader.id).await?
+            && has_read_state(app, &exchange, &reader.id).await?
+            && answered_by(&exchange, reader, before)
         {
             exchanges.push(*exchange);
         }
@@ -158,26 +160,39 @@ pub(crate) async fn mark_read(
     Ok(changed)
 }
 
+/// Whether what `exchange` tells `reader` came by `before`. For its sender
+/// that is the answer, which can come long after the message.
+fn answered_by(exchange: &Exchange, reader: &Identity, before: i64) -> bool {
+    let answer = exchange
+        .reply
+        .as_ref()
+        .filter(|_| exchange.news && exchange.sender == reader.id);
+    answer.is_none_or(|reply| reply.at <= before)
+}
+
 /// The ids of the exchanges `reader` received, itself or through one of
-/// its groups, up to `before`, oldest first.
-async fn received_before(
-    app: &App,
-    reader: &Identity,
-    before: i64,
-) -> Result<Vec<String>, Failure> {
+/// its groups, up to `before`, and of those it sent that someone answered,
+/// oldest first. Most of what an agent sends has no answer, and there can
+/// be thousands of them, so those are not loaded.
+async fn made_before(app: &App, reader: &Identity, before: i64) -> Result<Vec<String>, Failure> {
     let mut connection = app.store.connection().await?;
-    let mut recipients = vec![reader.id.clone()];
-    recipients.extend(identities::groups_of(&app.store, &reader.id).await?);
-    let mut ids = Vec::new();
-    for recipient in recipients {
-        let received: Vec<String> = connection
-            .zrangebyscore(
-                app.store.key(&format!("received:{recipient}")),
-                "-inf",
-                before,
-            )
+    let sent: Vec<String> = connection
+        .zrangebyscore(
+            app.store.key(&format!("sent:{}", reader.id)),
+            "-inf",
+            before,
+        )
+        .await?;
+    let mut ids = records::with_news(&app.store, sent).await?;
+    let mut indexes = vec![format!("received:{}", reader.id)];
+    for group in identities::groups_of(&app.store, &reader.id).await? {
+        indexes.push(format!("received:{group}"));
+    }
+    for index in indexes {
+        let made: Vec<String> = connection
+            .zrangebyscore(app.store.key(&index), "-inf", before)
             .await?;
-        ids.extend(received);
+        ids.extend(made);
     }
     // Exchange ids are ULIDs, which sort by when they were made.
     ids.sort();

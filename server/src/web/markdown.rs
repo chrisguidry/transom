@@ -26,13 +26,39 @@ pub(crate) fn render(markdown: &str) -> String {
 /// served by transom itself, so loading it tells no one else anything.
 /// Returns the HTML and the names it showed.
 pub(crate) fn render_with(markdown: &str, attached: &[(String, String)]) -> (String, Vec<String>) {
-    let options =
-        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    rendered(Parser::new_ext(markdown, options()), attached)
+}
+
+/// Renders a reply as `render` does, except that each line break in it is
+/// kept: people write a reply as plain text, in a box that shows it so.
+pub(crate) fn render_reply(markdown: &str) -> String {
+    let events = Parser::new_ext(markdown, options()).flat_map(|event| match event {
+        Event::SoftBreak => vec![Event::HardBreak],
+        // A block of raw HTML comes a line at a time.
+        Event::Html(raw) => vec![
+            Event::Text(CowStr::from(raw.trim_end().to_owned())),
+            Event::HardBreak,
+        ],
+        other => vec![other],
+    });
+    rendered(events, &[]).0
+}
+
+fn options() -> Options {
+    Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
+}
+
+/// The HTML of `events`, made safe, and the names of the images in
+/// `attached` that it shows.
+fn rendered<'a>(
+    events: impl Iterator<Item = Event<'a>>,
+    attached: &[(String, String)],
+) -> (String, Vec<String>) {
     let mut dropped_links = 0_usize;
     // Whether each image now open is shown, rather than made a link.
     let mut images: Vec<bool> = Vec::new();
     let mut shown = Vec::new();
-    let events = Parser::new_ext(markdown, options).filter_map(|event| match event {
+    let events = events.filter_map(|event| match event {
         Event::Html(raw) | Event::InlineHtml(raw) => Some(Event::Text(raw)),
         Event::Start(Tag::Link { dest_url, .. }) if !allowed(&dest_url) => {
             dropped_links += 1;
@@ -85,25 +111,34 @@ pub(crate) fn render_with(markdown: &str, attached: &[(String, String)]) -> (Str
 pub(crate) fn first_line(markdown: &str) -> String {
     let mut line = String::new();
     for event in Parser::new_ext(markdown, Options::ENABLE_STRIKETHROUGH) {
-        match event {
-            Event::Text(text) | Event::Code(text) | Event::Html(text) | Event::InlineHtml(text) => {
-                line.push_str(&text);
-            }
-            Event::SoftBreak | Event::HardBreak if !line.trim().is_empty() => return line,
-            Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item)
-                if !line.trim().is_empty() =>
-            {
-                return line;
-            }
-            _ => {}
+        let ends_a_line = matches!(
+            event,
+            Event::SoftBreak
+                | Event::HardBreak
+                | Event::Start(Tag::CodeBlock(_))
+                | Event::End(
+                    TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::CodeBlock
+                )
+        );
+        if ends_a_line && !line.trim().is_empty() {
+            break;
+        }
+        if let Event::Text(text) | Event::Code(text) | Event::Html(text) | Event::InlineHtml(text) =
+            event
+        {
+            line.push_str(&text);
         }
     }
-    line
+    // A code block is one text with every line of the code in it.
+    line.lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or_default()
+        .to_owned()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{first_line, render, render_with};
+    use super::{first_line, render, render_reply, render_with};
 
     #[test]
     fn the_first_line_loses_its_marks() {
@@ -115,6 +150,7 @@ mod tests {
             ("Took 4 minutes.\nNothing failed.", "Took 4 minutes."),
             ("\n\n- first item\n- second", "first item"),
             ("# Heading\n\nBody", "Heading"),
+            ("```\n\n2 failed\n3 passed\n```\nSee above.", "2 failed"),
             (
                 "See [the run](https://ci/7) and `logs`.",
                 "See the run and logs.",
@@ -140,6 +176,25 @@ mod tests {
         let rendered = render("<script>alert(1)</script> and <b>bold</b>");
         assert!(!rendered.contains("<script>"), "{rendered}");
         assert!(rendered.contains("&lt;script&gt;"), "{rendered}");
+    }
+
+    #[test]
+    fn a_reply_keeps_its_line_breaks() {
+        let cases = [
+            ("One\ntwo\n\nthree", "<p>One<br />\ntwo</p>\n<p>three</p>\n"),
+            ("- one\n- two", "<ul>\n<li>one</li>\n<li>two</li>\n</ul>\n"),
+            (
+                "<div>\nraw\n</div>",
+                "&lt;div&gt;<br />\nraw<br />\n&lt;/div&gt;<br />\n",
+            ),
+            (
+                "[bad](javascript:x) ![far](//evil)",
+                "<p>bad <a href=\"#\">far</a></p>\n",
+            ),
+        ];
+        for (markdown, rendered) in cases {
+            assert_eq!(render_reply(markdown), rendered, "{markdown:?}");
+        }
     }
 
     #[test]

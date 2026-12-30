@@ -23,7 +23,7 @@ pub(crate) const LAPSES: Queue = Queue::new("lapses", "lapse", Duration::from_se
 
 /// Clears the reply to one revision, if it is still the exchange's reply
 /// and the exchange is open, as a new revision, and queues its
-/// announcement; and takes the lapse off the queue either way.
+/// announcement, and one more when the sender had not read the reply; and takes the lapse off the queue either way.
 static LAPSE: LazyLock<Script> = LazyLock::new(|| {
     Script::new(
         r"
@@ -32,18 +32,28 @@ static LAPSE: LazyLock<Script> = LazyLock::new(|| {
         redis.call('ZREM', prefix .. 'lapses', item)
         if redis.call('HGET', exchange, 'state') ~= 'open'
             or redis.call('HGET', exchange, 'reply_revision') ~= revision then
-            return false
+            return {}
         end
-        redis.call('HDEL', exchange, 'reply', 'reply_revision')
+        local sender = redis.call('HGET', exchange, 'sender')
+        local kinds = {'quiet'}
+        if redis.call('HGET', exchange, 'news')
+            and redis.call('SISMEMBER', prefix .. 'read:' .. sender, id) == 0 then
+            kinds[2] = 'unanswered'
+        end
+        redis.call('HDEL', exchange, 'reply', 'reply_revision', 'news')
         local current = redis.call('HINCRBY', exchange, 'revision', 1)
         redis.call('HSET', exchange, 'updated', now)
-        local announcement = id .. ':' .. current .. ':quiet'
-        redis.call('HSET', prefix .. 'announcement:' .. announcement, 'actor', '')
-        redis.call('ZADD', prefix .. 'announcements', 'NX', now, announcement)
+        local announcements = {}
+        for i, kind in ipairs(kinds) do
+            local announcement = id .. ':' .. current .. ':' .. kind
+            redis.call('HSET', prefix .. 'announcement:' .. announcement, 'actor', '')
+            redis.call('ZADD', prefix .. 'announcements', 'NX', now, announcement)
+            announcements[i] = announcement
+        end
         redis.call('PUBLISH', prefix .. 'events:exchange:' .. id, 'open')
-        redis.call('PUBLISH', prefix .. 'events:identity:' .. redis.call('HGET', exchange, 'sender'), id)
+        redis.call('PUBLISH', prefix .. 'events:identity:' .. sender, id)
         redis.call('PUBLISH', prefix .. 'events:identity:' .. redis.call('HGET', exchange, 'recipient'), id)
-        return announcement
+        return announcements
         ",
     )
 });
@@ -60,7 +70,7 @@ pub(crate) async fn lapse_due(app: &App, now: i64) -> Result<usize, Failure> {
         }
         let (id, revision) = item.rsplit_once(':').unwrap_or_default();
         let mut connection = store.connection().await?;
-        let announcement: Option<String> = LAPSE
+        let announcements: Vec<String> = LAPSE
             .arg(store.key(""))
             .arg(id)
             .arg(revision)
@@ -68,8 +78,8 @@ pub(crate) async fn lapse_due(app: &App, now: i64) -> Result<usize, Failure> {
             .arg(&item)
             .invoke_async(&mut connection)
             .await?;
-        if let Some(announcement) = announcement {
-            outbox::send(app, &[announcement]).await?;
+        if !announcements.is_empty() {
+            outbox::send(app, &announcements).await?;
             lapsed += 1;
         }
     }

@@ -11,7 +11,8 @@ import sh.transom.exchange.Exchange
 
 /**
  * One exchange as the server last described it. [created] orders the inbox as the server does, and
- * [read] is `null` for an exchange this person is not a recipient of, such as one they sent.
+ * [read] is `null` for an exchange this person has no read state on, such as one they sent that no
+ * one else has answered.
  */
 @Entity(tableName = "exchanges")
 internal data class Copied(
@@ -77,20 +78,21 @@ internal abstract class CopyDao {
     @Query("DELETE FROM lost_replies WHERE exchange NOT IN (SELECT id FROM exchanges)")
     abstract suspend fun forgetLostToGone()
 
-    /** Sets the read state of an exchange this person is a recipient of. */
+    /** Sets the read state of an exchange this person has one on. */
     @Query("UPDATE exchanges SET read = :read WHERE id = :id AND read IS NOT NULL")
     abstract suspend fun setRead(id: String, read: Boolean)
 
     /**
-     * Makes the copy what the server listed: [listed] replaces what was there, and an exchange the
-     * server no longer lists is dropped, with the reply to it that was not used. Each is dropped by
-     * its own id, since the list has no limit and Android 10's SQLite takes at most 999 values in
-     * one statement.
+     * Makes the copy what the server listed: [listed] replaces what was there, and each of [known],
+     * the exchanges the copy had before the server was asked, that it no longer lists is dropped,
+     * with the reply to it that was not used. One copied since is not in the list for being newer
+     * than it, such as a message sent meanwhile, so it stays. Each is dropped by its own id, since
+     * the list has no limit and Android 10's SQLite takes at most 999 values in one statement.
      */
     @Transaction
-    open suspend fun replace(listed: List<Exchange>) {
+    open suspend fun replace(listed: List<Exchange>, known: List<String> = emptyList()) {
         val kept = listed.mapTo(HashSet()) { it.id }
-        for (id in ids()) if (id !in kept) drop(id)
+        for (id in known) if (id !in kept) drop(id)
         forgetLostToGone()
         for (exchange in listed) {
             if (!find(exchange.id).isNewerThan(exchange)) put(Copied(exchange, exchange.read))
@@ -99,20 +101,28 @@ internal abstract class CopyDao {
 
     /**
      * Saves one exchange the server described outside the list, as [name] sees it. The feed gives
-     * `read` even to the sender, and `GET /exchanges/{id}` gives it to no one, so whether this
-     * person has a read state comes from the list when the copy has the exchange already, and
-     * otherwise from whether it was sent to someone else.
+     * the sender a `read` once someone else has answered, which makes the answer news, but a server
+     * from before that gives the sender one always, and `GET /exchanges/{id}` gives it to no one.
+     * So the description's own is taken where this person can have one: they received the exchange,
+     * as the copy's list says when it has the exchange already, or someone answered what they sent.
+     * One that is missing leaves the copy's as it was, except that an answer taken back, as an
+     * update that asks again does, takes with it the read state that came with the answer.
      */
     @Transaction
     open suspend fun save(exchange: Exchange, name: String) {
         val kept = find(exchange.id)
         if (kept.isNewerThan(exchange)) return
-        val read =
-            if (kept != null) kept.read?.let { exchange.read ?: it }
-            else exchange.read.takeIf { exchange.from != "@$name" || exchange.to == "@$name" }
-        put(Copied(exchange, read))
+        val sent = exchange.from == "@$name" && exchange.to != "@$name"
+        val answered = exchange.isAnsweredFor(name)
+        val had = kept?.takeUnless { sent && it.exchange.isAnsweredFor(name) && !answered }?.read
+        val readable = answered || (if (kept == null) !sent else kept.read != null)
+        put(Copied(exchange, exchange.read.takeIf { readable } ?: had))
     }
 }
+
+/** Whether [name] sent this exchange and someone else has answered it. */
+private fun Exchange.isAnsweredFor(name: String): Boolean =
+    from == "@$name" && reply != null && reply.by != "@$name"
 
 /**
  * Whether the copy has a later [exchange] than the server's description of it, which was then made

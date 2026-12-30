@@ -7,8 +7,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import sh.transom.exchange.Choice
 import sh.transom.exchange.Exchange
+import sh.transom.exchange.Reply
 import sh.transom.exchange.State
 import sh.transom.exchange.isGoingOn
+import sh.transom.writing.Unsent
 
 /**
  * The inbox as the phone has it: the server's last description of each exchange, with what this
@@ -22,6 +24,12 @@ class Store(internal val database: SyncDatabase) {
     /** Exchange [id] as the copy has it, or `null` while it has none. */
     fun exchange(id: String): Flow<InboxEntry?> = database.copies().row(id).map { it?.entry() }
 
+    /** The messages written on this phone that the server does not have yet, the newest first. */
+    internal fun unsent(): Flow<List<Unsent>> = database.unsent().all()
+
+    /** The message written on this phone with [key], or `null` once it is dropped. */
+    internal fun unsent(key: String): Flow<Unsent?> = database.unsent().one(key)
+
     /**
      * Forgets that this phone's reply to exchange [id] was not used, once the person has seen that
      * it was not: they left the exchange's screen, or dismissed the notification that said so.
@@ -31,9 +39,9 @@ class Store(internal val database: SyncDatabase) {
     }
 
     /**
-     * Forgets every exchange, everything queued, every reply that was not used, and every
-     * notification posted, as signing out does. The phone's device id is kept, so the next sign-in
-     * registers the same device again rather than adding another.
+     * Forgets every exchange and contact, everything queued, every reply that was not used, and
+     * every notification posted, as signing out does. The phone's device id is kept, so the next
+     * sign-in registers the same device again rather than adding another.
      */
     suspend fun clear() {
         database.notified().clear()
@@ -42,6 +50,8 @@ class Store(internal val database: SyncDatabase) {
         database.queue().clearReads()
         database.queue().clearEnds()
         database.lost().clear()
+        database.unsent().clear()
+        database.contacts().clear()
         database.copies().clear()
     }
 }
@@ -51,8 +61,9 @@ class Store(internal val database: SyncDatabase) {
  * [waiting] holds the exchanges that wait on this person, [ongoing] the situations still going on
  * that do not, [unread] the rest of what they have not read, and [earlier] everything else from the
  * last week, 50 rows at most, with [older] past that. Each is newest first by the time of its
- * latest revision, which for an exchange that is not ongoing is when it arrived, and [ongoing]
- * sorts as [Ongoing] says.
+ * latest revision, which for an exchange that is not ongoing is when it arrived, or, while someone
+ * else's answer to what this person sent is unread, by when that answer came. [ongoing] sorts as
+ * [Ongoing] says.
  *
  * [entries] is every exchange in the copy, and the sections leave out each exchange that a later
  * one with the same key replaced, so a firing alert and its resolution are one row, and each
@@ -60,7 +71,8 @@ class Store(internal val database: SyncDatabase) {
  * outcome is the sender's own message. An exchange that the copy has a replacement of is left out
  * even before its own `replaced` state arrives, since the feed may bring the two in either order.
  * In [unread] and [earlier], the exchanges one sender sent with the same key are one [Listing], so
- * the episodes of one situation that ended are one row.
+ * the episodes of one situation that ended are one row, except that each unread answer is a row of
+ * its own, since each says something else.
  *
  * [today] counts the episodes of a situation that started on this phone's day, in [zone].
  */
@@ -81,8 +93,7 @@ data class Inbox(
         isReplaced() ||
             (exchange.from == TRANSOM && (exchange.state != State.OPEN || sending != null))
 
-    private val listed =
-        entries.filterNot { it.isHidden() }.sortedByDescending { it.exchange.updated }
+    private val listed = entries.filterNot { it.isHidden() }.sortedByDescending { it.changed(name) }
     val waiting: List<InboxEntry> = listed.filter { it.isWaitingOn(name) }
     private val rest = listed.filterNot { it.isWaitingOn(name) }
     val ongoing: Ongoing = Ongoing(rest.filter { it.isGoingOn })
@@ -91,8 +102,8 @@ data class Inbox(
     // not, so it never waits in Unread.
     private fun InboxEntry.isUnread() = read == false && !exchange.ongoing
 
-    val unread: List<Listing> = collapse(rest.filter { it.isUnread() })
-    private val read = collapse(rest.filter { !it.isGoingOn && !it.isUnread() })
+    val unread: List<Listing> = collapse(name, rest.filter { it.isUnread() })
+    private val read = collapse(name, rest.filter { !it.isGoingOn && !it.isUnread() })
     private val weekAgo = now.minus(Duration.ofDays(7))
     private val shown =
         read
@@ -149,12 +160,16 @@ data class Listing(val entries: List<InboxEntry>) {
         get() = entries.map { it.exchange.id }
 }
 
-/** [entries] as rows, the exchanges one sender sent one recipient with the same key as one. */
-private fun collapse(entries: List<InboxEntry>): List<Listing> =
+/**
+ * [entries] of [name]'s inbox as rows, the exchanges one sender sent one recipient with the same
+ * key as one, and each unread answer on its own.
+ */
+private fun collapse(name: String, entries: List<InboxEntry>): List<Listing> =
     entries
         .groupBy { entry ->
-            entry.exchange.message.key?.let { Triple(entry.exchange.from, entry.exchange.to, it) }
-                ?: entry.exchange.id
+            entry.exchange.message.key
+                ?.takeIf { entry.news(name) == null }
+                ?.let { Triple(entry.exchange.from, entry.exchange.to, it) } ?: entry.exchange.id
         }
         .values
         .map(::Listing)
@@ -165,11 +180,11 @@ private const val EARLIER_ROWS = 50
 private const val TRANSOM = "@transom"
 
 /**
- * One exchange in the inbox. [read] is `null` when this person is not one of its recipients.
- * [sending] is a reply this phone has queued and the server has not answered yet. [lost] is a reply
- * this phone sent after someone else's, which the server did not use, kept until the person has
- * seen that it was not used. [ending] says this phone has queued an end of the exchange that the
- * server has not answered yet.
+ * One exchange in the inbox. [read] is `null` when this person has no read state on it: they sent
+ * it, and no one else has answered. [sending] is a reply this phone has queued and the server has
+ * not answered yet. [lost] is a reply this phone sent after someone else's, which the server did
+ * not use, kept until the person has seen that it was not used. [ending] says this phone has queued
+ * an end of the exchange that the server has not answered yet.
  */
 data class InboxEntry(
     val exchange: Exchange,
@@ -186,8 +201,27 @@ data class InboxEntry(
         get() = exchange.isGoingOn && !ending
 
     /**
+     * Someone else's answer to what [name] sent, while they have not read it, or `null`. Whether
+     * the answer is news to them is the server's to say, by giving them a read state on it: an
+     * exchange answered before it told senders of answers has none.
+     */
+    fun answer(name: String): Reply? =
+        exchange.reply?.takeIf {
+            read == false && exchange.from == "@$name" && it.by != "@$name"
+        }
+
+    /**
+     * The [answer] that this entry's row in [name]'s inbox is of, rather than of its message. An
+     * ongoing exchange's row stays the situation's, and says beside it who answered.
+     */
+    fun news(name: String): Reply? = answer(name)?.takeUnless { exchange.ongoing }
+
+    /** The time this entry's row in [name]'s inbox gives, and sorts by. */
+    fun changed(name: String): Instant = news(name)?.at ?: exchange.updated
+
+    /**
      * Whether [name] may end the exchange now: it is going on, and they sent it, or received it,
-     * alone or as a member of a group, which only a recipient's read state shows.
+     * alone or as a member of a group, which anyone who did not send it has a read state by.
      */
     fun canEnd(name: String): Boolean = isGoingOn && (read != null || exchange.from == "@$name")
 
@@ -210,9 +244,10 @@ data class InboxEntry(
 
     /**
      * Whether this person may reply now: the server says they may, or, from a server that does not
-     * say, they are a recipient, which only a recipient's read state shows. Either way, only once
-     * from this phone. The state is checked here too, because the copy can say an exchange ended
-     * before the server's next word on whether it takes a reply arrives.
+     * say, they are a recipient, which only a recipient's read state shows, since such a server
+     * gives a sender none. Either way, only once from this phone. The state is checked here too,
+     * because the copy can say an exchange ended before the server's next word on whether it takes
+     * a reply arrives.
      */
     val canReply: Boolean
         get() =

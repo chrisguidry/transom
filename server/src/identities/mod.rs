@@ -53,6 +53,7 @@ pub(crate) fn router() -> Router<Arc<App>> {
                 .layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024)),
         )
         .route("/{target}/exchanges", get(crate::exchanges::list))
+        .route("/{target}/contacts", get(crate::exchanges::contacts::list))
         .route(
             "/{target}/picture",
             get(pictures::serve)
@@ -101,14 +102,19 @@ fn target(path: &str) -> Result<Name, Failure> {
     Name::parse(name).map_err(|reason| Failure::new(StatusCode::BAD_REQUEST, reason))
 }
 
-/// An identity as JSON, with its webhook for those who manage it.
-fn view(app: &App, status: StatusCode, identity: &Identity, webhook: Option<&str>) -> Response {
-    let mut body = json!({
+/// An identity as JSON, the same for whoever asks.
+pub(crate) fn describe(app: &App, identity: &Identity) -> serde_json::Value {
+    json!({
         "name": identity.name,
         "kind": identity.kind.as_str(),
         "display_name": identity.display_name,
         "picture": pictures::url(app, identity),
-    });
+    })
+}
+
+/// An identity as JSON, with its webhook for those who manage it.
+fn view(app: &App, status: StatusCode, identity: &Identity, webhook: Option<&str>) -> Response {
+    let mut body = describe(app, identity);
     if let Some(webhook) = webhook {
         body["webhook"] = json!(webhook);
     }

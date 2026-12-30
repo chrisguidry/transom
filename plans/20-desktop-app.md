@@ -33,14 +33,16 @@ on Ubuntu.
 - The session's token is kept in the desktop's Secret Service, in the
   default collection, under the attribute `application=sh.transom`.
 - The app keeps the inbox in memory only, since it runs for the whole
-  session. Replies and read marks go to an outbox file under
-  `$XDG_STATE_HOME/transom/` before anything is sent, so an answer
-  clicked while the network is away is never lost.
+  session. Messages, replies, and read marks go to an outbox file under
+  `$XDG_STATE_HOME/transom/` before anything is sent, so what a person
+  wrote or clicked while the network is away is never lost.
 - Nothing polls. The app follows the live feed and reads the whole list
   each time the feed opens. It reconnects at once on logind's signal
   that the computer woke and NetworkManager's that the network
-  connected. The one timer is the feed's backoff, a second doubling to
-  a minute, while the network is up and the server does not answer.
+  connected. There are two timers. The feed's backoff is a second
+  doubling to a minute, while the network is up and the server does not
+  answer. The outbox's is half a minute doubling to 5 minutes, after a
+  try that failed while the feed stayed connected.
 - It registers as a device that wakes by `{"connection": true}`, named
   for the computer's hostname.
 - Notifications go through a `Notifier` trait with one implementation,
@@ -107,14 +109,14 @@ GNOME has no tray of its own. Ubuntu's `ubuntu-appindicators` extension
 hosts `StatusNotifierItem`s, and passes each click's activation token
 to the item, so a window opened from the menu takes the focus.
 
-The icon is transom's mark in the panel's color, and its attention
-form, with a dot, while a question waits or something is unread. Beside
-the icon is the number of questions that wait, which the item gives as
-its `XAyatanaLabel`, and nothing when none does. A click opens the menu:
+The icon is transom's mark in the panel's color, and its attention form,
+with a dot, while a question waits or something is unread. Beside the
+icon is the number of questions that wait, which the item gives as its
+`XAyatanaLabel`, and nothing when none does. A click opens the menu:
 "Waiting on you", with each question as a submenu of its choices, then
-Reply… when it takes text, then Open; answers not sent yet; Open
-transom with the unread count; the notifications toggle; and Quit. A
-double click or a middle click opens the window.
+Reply… when it takes text, then Open; answers and messages not sent yet;
+Open transom with the unread count; the notifications toggle; and Quit.
+A double click or a middle click opens the window.
 
 Each menu item keeps its id while the menu around it changes, so a
 click on a menu drawn a moment ago still means the item clicked. The
@@ -125,6 +127,23 @@ start after the app or restart under it.
 A tray item's menu holds plain items only. A panel of the app's own
 widgets under the icon needs a GNOME Shell extension, which plan 22
 covers.
+
+## Messages
+
+New message writes to someone from the inbox, or from an exchange to its
+other party ([plan 32](completed/32-start-a-message.md)). A message goes into the
+outbox with the `Idempotency-Key` it is sent under, so sending it again
+after a restart or a lost connection creates one exchange. Until the
+server has it, the inbox lists it first, under "Not sent". One that the
+server refused stays there with the reason, to change or to drop. A
+changed message is another message, under a key of its own. A change that
+is not sent stays on the refused one. A message that a try to send failed
+can be dropped from its own page, which says that the server may have it
+all the same.
+
+An answer to something the person sent is a notification of its own,
+"Review bot replied", which clears when the exchange is read here or on
+another device. It does not show for a question of very low urgency.
 
 ## Unsent and lost replies
 
@@ -205,9 +224,9 @@ lost.
 
 - `desktop/`: sign-in, sync, the outbox, notifications, the tray, and
   every screen, by domain: `signin`, `sync`, `inbox`, `exchange`,
-  `notifications`, `tray`, `groups`, `devices`, `settings`, `pictures`,
-  and `theme`, with `account` as the one task that ties them together
-  and `window` as the window they are drawn in.
+  `writing`, `notifications`, `tray`, `groups`, `devices`, `settings`,
+  `pictures`, and `theme`, with `account` as the one task that ties them
+  together and `window` as the window they are drawn in.
 - `test-desktop/`.
 - The server's default `app_callbacks` includes `sh.transom:/callback`.
 - `desktop/dev-server.sh` runs a server to sign in to, and

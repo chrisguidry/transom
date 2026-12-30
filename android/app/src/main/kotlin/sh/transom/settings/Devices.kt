@@ -4,7 +4,6 @@ import androidx.annotation.StringRes
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 import sh.transom.R
-import sh.transom.exchange.TransomJson
 import sh.transom.sync.Client
 
 /**
@@ -33,7 +32,7 @@ enum class DeliveredBy(@param:StringRes val label: Int) {
 
 /** [name]'s devices, which only [name] may list. */
 suspend fun Client.devices(name: String): List<Device> =
-    TransomJson.decodeFromString<Listing>(send(request(url("@$name", "devices")))).devices
+    receive<Listing>(request(url("@$name", "devices"))).devices
 
 /**
  * Forgets [name]'s device [id]. Forgetting a phone also ends the session it registered with, so the

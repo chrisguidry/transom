@@ -62,11 +62,12 @@ import sh.transom.theme.ButtonKind
  * person, or that is [ongoing], in the Ongoing section, is full size: the picture of whoever sent
  * it, or for one they sent, whoever it went to, with the badge of the message's disposition; the
  * title, bold, with the time of its latest revision beside it; the body's first line; who it is
- * from and where it stands; and the choices that answer it in a tap. Swiping an unread row toward
- * the start marks it read. Any other row is two quiet lines and a smaller, faded picture, so what
- * is unread stands out above it. Where it stands is in italics while it says that an answer or an
- * end made on this phone is not sent yet, or that an answer was not used, and in the fire color
- * when a problem's lease ran out with no end reported.
+ * from and where it stands; and the choices that answer it in a tap. The row of an unread answer is
+ * of the answer, as [rowText] says. Swiping an unread row toward the start marks it read. Any other
+ * row is two quiet lines and a smaller, faded picture, so what is unread stands out above it. Where
+ * it stands is in italics while it says that an answer or an end made on this phone is not sent
+ * yet, or that an answer was not used, and in the fire color when a problem's lease ran out with no
+ * end reported.
  */
 @Composable
 internal fun InboxRow(
@@ -80,7 +81,7 @@ internal fun InboxRow(
 ) {
     val entry = listing.entry
     val exchange = entry.exchange
-    val (picture, party) = picture(entry, name)
+    val text = rowText(entry, name)
     val unread = entry.read == false
     val meta = listing.meta(name, inbox, DateFormat.is24HourFormat(LocalContext.current))
     val now = inbox.now
@@ -88,17 +89,17 @@ internal fun InboxRow(
     Column {
         if (unread || waiting || ongoing) {
             val full: @Composable (Modifier) -> Unit = { modifier ->
-                Full(listing, name, waiting, meta, now, modifier, actions) {
-                    Badged(exchange.disposition, 18.dp) {
-                        PartyPicture(pictures, picture, party, 40.dp)
+                Full(listing, text, name, waiting, meta, now, modifier, actions) {
+                    Badged(text.disposition, 18.dp) {
+                        PartyPicture(pictures, text.picture, text.party, 40.dp)
                     }
                 }
             }
             if (unread) Swiped(listing.ids, actions, open, full) else full(open)
         } else {
             Quiet(entry, meta, now, open) {
-                Badged(exchange.disposition, 16.dp) {
-                    PartyPicture(pictures, picture, party, 32.dp, faded = true)
+                Badged(text.disposition, 16.dp) {
+                    PartyPicture(pictures, text.picture, text.party, 32.dp, faded = true)
                 }
             }
         }
@@ -112,6 +113,7 @@ internal fun InboxRow(
 @Composable
 private fun Full(
     listing: Listing,
+    text: RowText,
     name: String,
     waiting: Boolean,
     meta: String,
@@ -132,14 +134,14 @@ private fun Full(
             },
         )
     val markRead = stringResource(R.string.mark_read)
-    val excerpt = exchange.message.excerpt
-    val spoken = spoken(exchange.updated, now)
+    val excerpt = text.excerpt
+    val spoken = spoken(text.at, now)
     Column(modifier.background(MaterialTheme.colorScheme.surface)) {
         Row(
             Modifier.semantics {
                     stateDescription = state
                     contentDescription =
-                        listOf(state, "$meta, $spoken", exchange.message.title, excerpt)
+                        listOf(state, "$meta, $spoken", text.title, excerpt)
                             .filter { it.isNotEmpty() }
                             // Each part a sentence, without a second stop after a title's own.
                             .joinToString(" ") { if (it.last() in ".?!…") it else "$it." }
@@ -159,8 +161,8 @@ private fun Full(
             picture()
             Column(Modifier.weight(1f)) {
                 TitleLine(
-                    exchange.message.title,
-                    exchange.updated.ago(now),
+                    text.title,
+                    text.at.ago(now),
                     bold = true,
                     unread,
                     urgent = exchange.roseToUrgent && exchange.isGoingOn,

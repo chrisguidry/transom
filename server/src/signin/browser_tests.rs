@@ -170,21 +170,34 @@ async fn refuses_an_id_token_without_a_string_at_the_subject_claim() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
-#[tokio::test]
-async fn returns_only_to_pages_of_its_own() {
-    let app = browser_app(None, None).await;
-    let (state, nonce, login, _) = begin(&app, "https://evil.example.com").await;
+/// Where signing in with `next` as the place to return to sends the
+/// browser.
+async fn returned_to(app: &TestApp, next: &str) -> String {
+    let next: String = url::form_urlencoded::byte_serialize(next.as_bytes()).collect();
+    let (state, nonce, login, _) = begin(app, &next).await;
     let path = format!("/login/callback?code=s%7Cchris%7C{nonce}&state={state}");
-    let (_, headers, _) = request(
-        &app,
-        "GET",
-        &path,
-        "",
-        &[("cookie", &format!("__Host-transom-login={login}"))],
-        "",
-    )
-    .await;
-    assert_eq!(headers["location"], "/");
+    let cookie = format!("__Host-transom-login={login}");
+    let (_, headers, _) = request(app, "GET", &path, "", &[("cookie", &cookie)], "").await;
+    headers["location"].to_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn returns_only_to_its_own_pages() {
+    let app = browser_app(None, None).await;
+    let cases = [
+        ("/new?to=@dana", "/new?to=@dana"),
+        ("/@chris/exchanges#latest", "/@chris/exchanges"),
+        ("https://evil.example.com", "/"),
+        ("//evil.example.com", "/"),
+        ("/\\evil.example.com", "/"),
+        ("/\t/evil.example.com", "/"),
+        ("/.//evil.example.com", "/"),
+        ("evil.example.com", "/"),
+        ("", "/"),
+    ];
+    for (next, expected) in cases {
+        assert_eq!(returned_to(&app, next).await, expected, "{next:?}");
+    }
 }
 
 #[tokio::test]

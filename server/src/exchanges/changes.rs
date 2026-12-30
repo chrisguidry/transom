@@ -140,7 +140,9 @@ pub(crate) enum Replying {
 /// Writes a reply. A reply to an exchange that is not ongoing ends it. A
 /// reply to an ongoing exchange answers its current revision, which must
 /// be the one the replier read, and leaves it open and its lease alone; a
-/// choice that lasts schedules the reply's lapse.
+/// choice that lasts schedules the reply's lapse. Either way, a reply by
+/// someone other than the sender is news to the sender, for whom the
+/// exchange is unread from then on.
 static REPLY: LazyLock<Script> = LazyLock::new(|| {
     Script::new(
         r"
@@ -148,9 +150,16 @@ static REPLY: LazyLock<Script> = LazyLock::new(|| {
         if state ~= 'open' then
             return {state, redis.call('HGET', KEYS[1], 'reply') or ''}
         end
+        local id, prefix, by = ARGV[2], ARGV[3], ARGV[7]
+        local sender = redis.call('HGET', KEYS[1], 'sender')
+        local function tell_sender()
+            if by ~= sender then
+                redis.call('HSET', KEYS[1], 'news', 1)
+                redis.call('SREM', prefix .. 'read:' .. sender, id)
+            end
+        end
         if redis.call('HGET', KEYS[1], 'ongoing') == '1' then
-            local id, prefix, revision = ARGV[2], ARGV[3], ARGV[4]
-            local now, lasts, by = tonumber(ARGV[5]), ARGV[6], ARGV[7]
+            local revision, now, lasts = ARGV[4], tonumber(ARGV[5]), ARGV[6]
             if redis.call('HGET', KEYS[1], 'revision') ~= revision then
                 return {'stale', ''}
             end
@@ -158,6 +167,7 @@ static REPLY: LazyLock<Script> = LazyLock::new(|| {
                 return {'replied', redis.call('HGET', KEYS[1], 'reply') or ''}
             end
             redis.call('HSET', KEYS[1], 'reply', ARGV[1], 'reply_revision', revision)
+            tell_sender()
             if lasts ~= '' then
                 redis.call('ZADD', prefix .. 'lapses', now + tonumber(lasts), id .. ':' .. revision)
             end
@@ -165,12 +175,13 @@ static REPLY: LazyLock<Script> = LazyLock::new(|| {
             redis.call('HSET', prefix .. 'announcement:' .. item, 'actor', by)
             redis.call('ZADD', prefix .. 'announcements', 'NX', now, item)
             redis.call('PUBLISH', prefix .. 'events:exchange:' .. id, 'open')
-            redis.call('PUBLISH', prefix .. 'events:identity:' .. redis.call('HGET', KEYS[1], 'sender'), id)
+            redis.call('PUBLISH', prefix .. 'events:identity:' .. sender, id)
             redis.call('PUBLISH', prefix .. 'events:identity:' .. redis.call('HGET', KEYS[1], 'recipient'), id)
             return {'accepted', item}
         end
         redis.call('HSET', KEYS[1], 'state', 'replied', 'reply', ARGV[1])
-        redis.call('ZREM', KEYS[2], ARGV[2])
+        redis.call('ZREM', KEYS[2], id)
+        tell_sender()
         return {'accepted', ''}
         ",
     )
@@ -269,13 +280,28 @@ pub(crate) async fn forget_expiry(store: &Store, id: &str) -> redis::RedisResult
     connection.zrem(store.key("expiries"), id).await
 }
 
+/// The ids of the exchanges sent to `identity`, oldest first.
+pub(crate) async fn received(store: &Store, identity: &str) -> redis::RedisResult<Vec<String>> {
+    let mut connection = store.connection().await?;
+    connection
+        .zrange(store.key(&format!("received:{identity}")), 0, -1)
+        .await
+}
+
+/// Announces that `exchange` is gone to its sender's feeds.
+pub(crate) async fn publish_gone(store: &Store, exchange: &Exchange) -> redis::RedisResult<()> {
+    let mut connection = store.connection().await?;
+    connection
+        .publish(store.key(&identity_channel(&exchange.sender)), &exchange.id)
+        .await
+}
+
 /// Deletes every exchange a deleted group received, leaving a tombstone so
 /// each one's URL answers `410 Gone`, and announces each, so anything
 /// streaming one of them learns it is gone.
 pub(crate) async fn bury(store: &Store, group: &str) -> redis::RedisResult<()> {
     let mut connection = store.connection().await?;
-    let received = store.key(&format!("received:{group}"));
-    let ids: Vec<String> = connection.zrange(&received, 0, -1).await?;
+    let ids = received(store, group).await?;
     let mut pipe = redis::pipe();
     pipe.atomic();
     for id in &ids {
@@ -286,8 +312,9 @@ pub(crate) async fn bury(store: &Store, group: &str) -> redis::RedisResult<()> {
             .publish(store.key(&exchange_channel(id)), "gone")
             .publish(store.key(&identity_channel(group)), id);
     }
-    pipe.del(&received)
+    pipe.del(store.key(&format!("received:{group}")))
         .del(store.key(&format!("accepts:{group}")))
+        .del(store.key(&format!("declined:{group}")))
         .del(store.key(&format!("consent:{group}")));
     pipe.query_async(&mut connection).await
 }

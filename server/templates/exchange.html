@@ -4,10 +4,14 @@
 {% if let Some(reader) = reader %}
 <span hidden hx-put="/exchanges/{{ id }}/@{{ reader }}" hx-trigger="load" hx-swap="none"></span>
 {% endif %}
+{# An answer to what the viewer asked can come while the page is open, so
+   transom.js reads it from the article, which each redraw replaces, once
+   the page is in sight. #}
 {# The article follows its own stream only while the exchange can still
    change: the stream ends with the exchange, and a page left following an
    ended stream would reconnect to it forever. #}
 <article id="exchange" hx-get="/exchanges/{{ id }}" hx-select="#exchange" hx-swap="outerHTML"
+  {% if let Some(answered) = answered %}data-saw-answer="{{ answered }}"{% endif %}
   {% if live %}hx-ext="sse" sse-connect="/exchanges/{{ id }}?changes" hx-trigger="sse:exchange"{% else %}hx-trigger="none"{% endif %}>
     <div class="parties">
       <span class="pictured">
@@ -35,7 +39,7 @@
     <section class="reply">
       <p class="meta">{{ reply.by }} replied · <time class="long" datetime="{{ reply.when.iso }}">{{ reply.when.text }}</time></p>
       {% if let Some(choice) = reply.choice %}<p class="chosen">{{ choice }}</p>{% endif %}
-      {% if let Some(text) = reply.text %}<p>{{ text }}</p>{% endif %}
+      {% if let Some(text) = reply.text %}<div class="body">{{ text|safe }}</div>{% endif %}
     </section>
     {% else if can_reply %}
     <form class="answer" hx-put="/exchanges/{{ id }}/reply" hx-swap="none">
@@ -58,8 +62,12 @@
       <button type="submit" class="{% if choices.is_empty() %}primary{% else %}quiet{% endif %}" data-needs-text disabled>Reply</button>
     </form>
     {% endif %}
-    {% if can_withdraw || end_for.is_some() %}
+    {% if let Some(held) = held %}<p class="note">{{ held }}</p>{% endif %}
+    {% if can_withdraw || end_for.is_some() || write_to.is_some() %}
     <div class="actions">
+      {% if let Some(write_to) = write_to %}
+      <a class="button quiet" href="/new?to={{ write_to }}" aria-label="New message to {{ write_to }}">New message</a>
+      {% endif %}
       {# Ending asks first, in place, and names whom it ends for, since the
          server cannot take an end back. transom.js shows and hides it. #}
       {% if let Some(end_for) = end_for %}

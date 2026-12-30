@@ -282,3 +282,54 @@ async fn notify_takes_wait_and_returns_at_once() {
         .await;
     assert_eq!((sent["state"].as_str(), error), (Some("open"), false));
 }
+
+#[tokio::test]
+async fn finds_and_answers_a_message_a_person_started() {
+    let (app, session, chris) = pair().await;
+    let body = json!({ "body": "What changed overnight?", "prompt": "" }).to_string();
+    let json = ("content-type", "application/json");
+    request(&app, "POST", "/@review-bot", &chris, &[json], body).await;
+    session
+        .call("notify", json!({ "to": "@chris", "summary": "Unrelated" }))
+        .await;
+    let (listed, _) = session
+        .call("inbox", json!({ "state": "open", "question": true }))
+        .await;
+    let found = &listed["exchanges"][0];
+    let answer = json!({ "exchange": found["id"], "text": "Two **releases**." });
+    let (answered, error) = session.call("reply", answer).await;
+    assert!(!error, "{answered}");
+    assert_eq!(
+        json!([
+            listed["exchanges"].as_array().unwrap().len(),
+            found["from"],
+            found["message"]["body"],
+            found["message"]["prompt"],
+            found["waiting"],
+            answered["state"],
+            answered["reply"]["text"],
+        ]),
+        json!([
+            1,
+            "@chris",
+            "What changed overnight?",
+            "",
+            true,
+            "replied",
+            "Two **releases**."
+        ])
+    );
+}
+
+#[tokio::test]
+async fn marks_the_answer_to_what_it_asked_read() {
+    let (app, session, chris) = pair().await;
+    let ask = json!({ "to": "@chris", "summary": "Merge?", "choices": ["Merge"] });
+    let (asked, _) = session.call("ask", ask).await;
+    let path = format!("/exchanges/{}/reply", asked["id"].as_str().unwrap());
+    request(&app, "PUT", &path, &chris, &[], "Merge").await;
+    let (marked, _) = session
+        .call("mark_read", json!({ "exchanges": [asked["id"]] }))
+        .await;
+    assert_eq!(marked["read"], json!([asked["id"]]));
+}

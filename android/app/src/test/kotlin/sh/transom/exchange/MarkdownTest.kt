@@ -49,6 +49,17 @@ class MarkdownTest {
     }
 
     @Test
+    fun aReplyKeepsItsLineBreaks() {
+        assertEquals(
+            listOf(
+                Block.Paragraph(AnnotatedString("one\ntwo")),
+                Block.Paragraph(AnnotatedString("three")),
+            ),
+            markdown.reply("one\ntwo\n\nthree"),
+        )
+    }
+
+    @Test
     fun keepsHardLineBreaks() {
         assertEquals("one\ntwo", paragraph("one  \ntwo").text)
     }

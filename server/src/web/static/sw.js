@@ -1,5 +1,5 @@
 // transom's service worker. It shows a notification for each exchange
-// that arrives, clears it when the exchange ends anywhere, is read on any
+// that arrives and each answer to one this person sent, clears it when the exchange ends anywhere, is read on any
 // device, or is deleted, marks the exchange read when the person dismisses
 // it, and sends the reply when a notification's button is a choice. When
 // the browser's session ends, it clears them all and says so. An ongoing
@@ -18,6 +18,8 @@ self.addEventListener("push", (event) => {
   const push = event.data ? event.data.json() : null;
   if (push && push.event === "received") {
     event.waitUntil(arrive(push));
+  } else if (push && push.event === "replied") {
+    event.waitUntil(show(push));
   } else if (push && push.event === "ended" && push.revision) {
     event.waitUntil(end(push));
   } else if (push && ["ended", "read", "gone"].includes(push.event)) {
@@ -112,11 +114,13 @@ async function show(push, quiet = false) {
   });
 }
 
-// The notification of exchange `id` that still shows, if any. Its tag can
-// be a key that several exchanges share, so it is found by its data.
+// The notification of exchange `id`'s arrival that still shows, if any.
+// Its tag can be a key that several exchanges share, so it is found by its
+// data. One of an answer is not redrawn: it says what someone answered,
+// whatever the exchange says since.
 async function showing(id) {
   const shown = await self.registration.getNotifications();
-  return shown.find((notification) => notification.data?.id === id);
+  return shown.find(({ data }) => data?.event === "received" && data.id === id);
 }
 
 // An open page hears every revision on its live feed and passes on each
@@ -292,7 +296,7 @@ async function clear(ids) {
 // no close event, so only the person's dismissal reads it.
 self.addEventListener("notificationclose", (event) => {
   const push = event.notification.data;
-  if (push?.event !== "received") return;
+  if (!["received", "replied"].includes(push?.event)) return;
   event.waitUntil(
     fetch(`/exchanges/${push.id}/@${push.reader}`, {
       method: "PUT",

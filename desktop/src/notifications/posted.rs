@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use jiff::Timestamp;
 
+use super::answered::Answers;
 use super::{Notification, ended, notification, redrawn};
 use crate::exchange::{State, Urgency};
 use crate::inbox::Entry;
@@ -43,6 +44,7 @@ pub struct Posted {
     /// on here, which is not posted again while the read mark is on its
     /// way to the server.
     handled: HashSet<String>,
+    answers: Answers,
 }
 
 impl Posted {
@@ -51,6 +53,7 @@ impl Posted {
     pub fn handled(&mut self, exchange: &str) {
         self.showing.remove(exchange);
         self.handled.insert(exchange.to_owned());
+        self.answers.handled(exchange);
     }
 
     /// Forgets everything, as signing out does, and returns the tags
@@ -58,7 +61,9 @@ impl Posted {
     pub fn clear(&mut self) -> Vec<String> {
         self.handled.clear();
         self.sounded.clear();
-        self.showing.drain().map(|(tag, _)| tag).collect()
+        let mut tags = self.answers.clear();
+        tags.extend(self.showing.drain().map(|(tag, _)| tag));
+        tags
     }
 
     /// Forgets what it handled and sounded of exchanges that no longer
@@ -92,7 +97,7 @@ impl Posted {
         since: Timestamp,
         first: bool,
     ) -> Vec<Step> {
-        let mut steps = Vec::new();
+        let mut steps = self.answers.plan(entries, me, since, first);
         let wanted: HashMap<&str, &Entry> = entries
             .iter()
             .filter(|entry| shown(entry, me, now, since))

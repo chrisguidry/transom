@@ -3,11 +3,17 @@ package sh.transom.inbox
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import java.time.Instant
+import sh.transom.exchange.Disposition
+import sh.transom.exchange.answered
+import sh.transom.exchange.disposition
+import sh.transom.exchange.excerpt
 import sh.transom.exchange.isGoingOn
 import sh.transom.exchange.lasting
 import sh.transom.exchange.meta
 import sh.transom.exchange.ordinal
 import sh.transom.exchange.rose
+import sh.transom.exchange.title
 import sh.transom.sync.Inbox
 import sh.transom.sync.InboxEntry
 import sh.transom.sync.Listing
@@ -38,6 +44,50 @@ internal fun Listing.meta(name: String, inbox: Inbox, twentyFourHours: Boolean):
         !exchange.ongoing && entries.size > 1 -> parts += "${entries.size} times"
     }
     return parts.joinToString(" · ")
+}
+
+/**
+ * What a row of the inbox is of: its [title], the [excerpt] under it, when it came, [at], the
+ * [picture] beside it and the [party] whose it is, and the [disposition] whose badge the picture
+ * carries.
+ */
+internal class RowText(
+    val title: String,
+    val excerpt: String,
+    val at: Instant,
+    val picture: String?,
+    val party: String,
+    val disposition: Disposition,
+)
+
+/**
+ * What [entry]'s row in [name]'s inbox is of: someone else's unread answer to what [name] sent, by
+ * who answered and what they said, over the message they answered, with their picture and no badge,
+ * which is the message's; and otherwise the message.
+ */
+internal fun rowText(entry: InboxEntry, name: String): RowText {
+    val exchange = entry.exchange
+    val message = exchange.message
+    val reply = entry.news(name)
+    if (reply != null) {
+        return RowText(
+            exchange.answered(reply, name),
+            message.title,
+            reply.at,
+            reply.byPicture,
+            reply.byName ?: reply.by,
+            Disposition.INFORMATIONAL,
+        )
+    }
+    val (picture, party) = picture(entry, name)
+    return RowText(
+        message.title,
+        message.excerpt,
+        exchange.updated,
+        picture,
+        party,
+        exchange.disposition,
+    )
 }
 
 /**

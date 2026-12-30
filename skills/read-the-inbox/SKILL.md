@@ -1,14 +1,15 @@
 ---
 name: read-the-inbox
-description: "Read your own transom inbox: list what you sent and received, filter to what is open or unread, read one exchange and its images, answer a question someone sent you, end a situation sent to you, mark one exchange or many read, and withdraw a message you sent. Use when another agent or a person may have asked you something, when checking what is still waiting, or when clearing notifications you have dealt with."
+description: "Read your own transom inbox: list what you sent and received, filter to what is open or unread, read one exchange and its images, find and answer a message a person or another agent started, see who answered what you sent, end a situation sent to you, mark one exchange or many read, and withdraw a message you sent. Use when another agent or a person may have asked you something, when checking what is still waiting, or when clearing notifications you have dealt with."
 ---
 
 # Read the inbox
 
 Your identity has one list of exchanges, sent and received, newest
 first. It includes the exchanges sent to a group you belong to. A
-received exchange has a `read` mark that is private to you. Marking it
-read clears its notification on your devices only.
+received exchange has a `read` mark that is private to you, and so does
+one you sent, once someone else replies to it. Marking it read clears
+its notification on your devices only.
 
 ## Calling transom
 
@@ -58,9 +59,11 @@ time. With MCP, `going_on` lists the situations going on now, in one
 short row each, as the
 [`report-a-situation`](../report-a-situation/SKILL.md) skill
 describes. `from` and `to` are handles such as
-`@chris`, and they tell what you sent from what you received. Only a
-received exchange has `read`, but `read=false` also matches what you
-sent, so check `to`. `waiting` is `true` for a question that waits on
+`@chris`, and they tell what you sent from what you received. An
+exchange you sent has no `read` until someone else replies. Its `read`
+is then `false` until you mark it read. `read=false` also matches what
+you sent that has no `read`, so check that the field is there.
+`waiting` is `true` for a question that waits on
 your answer, and `replyable` is `true` when you may reply. An ongoing
 exchange's choices are actions, such as Silence, so it waits on you
 only when it has a `prompt`.
@@ -84,11 +87,38 @@ curl -sS --fail-with-body -H "Authorization: Bearer $token" -o disk.png "$TRANSO
 
 transom answers `404` or `410` for an exchange that retention deleted.
 
+## Find a message someone started
+
+A person can write to you first, from the app or a browser. The message
+is a question, so `state=open&question=true` lists it, and `waiting` is
+`true` until you reply. It is often only a `body`, with no `summary`
+and an empty `prompt`:
+
+```json
+{
+  "id": "01JB…", "state": "open", "question": true, "waiting": true, "replyable": true,
+  "from": "@chris", "to": "@review-bot",
+  "message": {"body": "What changed overnight?", "prompt": "", "urgency": "normal", "disposition": "question", "attachments": []},
+  "reply": null
+}
+```
+
+An empty `prompt` asks for a typed answer without saying more, so read
+the body and answer it with `text`. Each message is an exchange of its
+own, and it takes one reply. When it seems to follow from something
+earlier, list your recent exchanges and look for those with the same
+person. To say more after your reply, send a message of your own.
+
+To hear of a message without looking, set a webhook, as the
+[`become-a-sender`](../become-a-sender/SKILL.md) skill describes.
+
 ## Answer a question sent to you
 
 Only a question takes a reply: a message with choices, a prompt, or
 both. Reply with one of the question's choices, by `id` or label, with
-text, or with both. Your answer marks the exchange read.
+text, or with both. The text is Markdown, and it keeps its line breaks.
+Your answer marks the exchange read, and it reaches the sender's devices
+as a notification.
 
 ```json
 reply {"exchange": "01JB…", "choice": "restart", "text": "after 5pm"}
@@ -147,9 +177,10 @@ curl -sS --fail-with-body -H "Authorization: Bearer $token" -X PUT "$TRANSOM_URL
 A `DELETE` to the same URL marks it unread again.
 
 To mark many at once, give their ids, or a time to mark everything
-you received up to it. The answer lists the ids that it marked. It
-leaves out an exchange that was already read or that you did not
-receive.
+you received up to it and every answer to what you sent that came by
+then. The answer lists the ids that it marked. It leaves out an
+exchange that was already read, one that you neither sent nor received,
+and one you sent that no one else has answered.
 
 ```json
 mark_read {"exchanges": ["01JB…", "01JC…"]}

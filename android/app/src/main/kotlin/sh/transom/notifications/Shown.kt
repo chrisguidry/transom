@@ -3,6 +3,7 @@ package sh.transom.notifications
 import java.time.Instant
 import sh.transom.exchange.Reply
 import sh.transom.exchange.State
+import sh.transom.exchange.Urgency
 import sh.transom.sync.InboxEntry
 import sh.transom.sync.Sending
 
@@ -26,6 +27,9 @@ sealed interface Shown {
 
     /** The message and how its situation ended, with no actions: an ongoing exchange that ended. */
     data class Ended(override val entry: InboxEntry) : Shown
+
+    /** What this person asked, and [reply], someone else's answer to it, from whoever gave it. */
+    data class Answered(override val entry: InboxEntry, val reply: Reply) : Shown
 }
 
 /**
@@ -38,14 +42,25 @@ sealed interface Shown {
  * sent, from the notification or from the app, the notification says so, and who answered first,
  * until the exchange is read. An ongoing exchange that ended while it was [posted] and unread shows
  * how it ended, until it is read.
+ *
+ * An exchange this person sent has one only while someone else's answer to it is unread, and only
+ * for an answer given since [answers], when this phone began to notify of them, or [posted] before.
+ * An answer to a very-low message has none.
  */
 internal fun InboxEntry.shown(
     name: String,
     since: Instant,
+    answers: Instant,
     posted: Notified?,
     now: Instant,
 ): Shown? {
-    if (read == null || exchange.from == "@$name") return null
+    if (exchange.from == "@$name") {
+        return answer(name)
+            ?.takeIf { exchange.message.urgency != Urgency.VERY_LOW }
+            ?.takeIf { posted != null || !it.at.isBefore(answers) }
+            ?.let { Shown.Answered(this, it) }
+    }
+    if (read == null) return null
     val said = posted?.answer
     if (said != null && sending != null) return Shown.Sent(this, said)
     val reply = exchange.reply

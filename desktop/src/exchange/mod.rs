@@ -17,8 +17,8 @@ pub const DEADLINE: &str = "deadline";
 
 /// One exchange. `from` and `to` are names with their `@`. `url` is
 /// absolute only when the server knows its public URL. `read` is this
-/// person's private read state, which the list gives only to the
-/// exchange's recipients.
+/// person's private read state, which the list gives to the exchange's
+/// recipients, and to its sender once someone else has replied.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Exchange {
     pub id: String,
@@ -134,6 +134,16 @@ impl Exchange {
         (urgent && self.alerted > 1).then(|| self.alerted_at.unwrap_or(self.updated()))
     }
 
+    /// The handle of the party that is not `me`: whom `me` sent to, or
+    /// who sent it.
+    pub fn other(&self, me: &str) -> &str {
+        if self.from == me {
+            &self.to
+        } else {
+            &self.from
+        }
+    }
+
     /// The sender as clients show it: its display name, or its handle.
     pub fn sender(&self) -> &str {
         self.from_name.as_deref().unwrap_or(&self.from)
@@ -177,6 +187,14 @@ pub struct Reply {
     pub by_name: Option<String>,
     #[serde(default)]
     pub by_picture: Option<String>,
+}
+
+impl Reply {
+    /// Who replied as clients show them: their display name, or their
+    /// handle.
+    pub fn replier(&self) -> &str {
+        self.by_name.as_deref().unwrap_or(&self.by)
+    }
 }
 
 /// The sender's leg, which never changes once sent. A message with

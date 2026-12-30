@@ -12,7 +12,7 @@ use serde_json::json;
 use super::changes::{Notice, identity_channel};
 use super::records::{self, Exchange, Found};
 use super::waiting::{self, Step};
-use super::{is_recipient, view};
+use super::{has_read_state, view};
 use crate::app::{App, Failure};
 use crate::identities::records::{self as identities, Identity, Kind};
 use crate::signin::sessions::Session;
@@ -72,8 +72,8 @@ impl Feed {
         let event = match records::load(&app.store, &id).await? {
             Found::Exchange(exchange) if self.lists(&exchange) => {
                 let mut view = view(app, &exchange, &self.viewer).await?;
-                // Read state is private to each recipient, as in the list.
-                if is_recipient(app, &exchange, &self.viewer).await? {
+                // Read state is private to each reader, as in the list.
+                if has_read_state(app, &exchange, &self.viewer).await? {
                     let read = records::read_ids(&app.store, &self.viewer).await?;
                     view["read"] = json!(read.contains(&id));
                 }

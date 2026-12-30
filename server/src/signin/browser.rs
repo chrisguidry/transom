@@ -97,10 +97,17 @@ fn declined(declined: Declined) -> Failure {
 
 /// Only a path on this server is a place to return to, so a sign-in link
 /// cannot send a person elsewhere.
+/// It is read as a browser reads it: a browser takes a backslash for a
+/// slash and leaves out tabs and line breaks.
 pub(crate) fn local(next: Option<&str>) -> String {
-    next.filter(|next| next.starts_with('/') && !next.starts_with("//"))
-        .unwrap_or("/")
-        .to_owned()
+    let here = url::Url::parse("http://transom.invalid").expect("the address is a URL");
+    next.filter(|next| next.starts_with('/'))
+        .and_then(|next| here.join(next).ok())
+        .filter(|there| there.origin() == here.origin())
+        .map(|there| there[url::Position::BeforePath..url::Position::AfterQuery].to_owned())
+        // Dots in a path can leave it with two slashes in front.
+        .filter(|path| !path.starts_with("//"))
+        .unwrap_or_else(|| "/".to_owned())
 }
 
 #[derive(Deserialize)]

@@ -63,3 +63,4 @@ zbus = { version = "6.3.0", default-features = false, features = ["tokio", "prox
 test-desktop = { path = "../test-desktop" }
 test-issuer = { path = "../test-issuer" }
 test-redis = { path = "../test-redis" }
+tokio = { version = "1.54.1", features = ["test-util"] }

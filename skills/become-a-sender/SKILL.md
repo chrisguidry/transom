@@ -1,6 +1,6 @@
 ---
 name: become-a-sender
-description: "Set up an agent's identity in transom: sign in with a token from an issuer transom trusts, such as a Kubernetes projected ServiceAccount token or an OAuth access token, claim a name, set a display name, a picture, and a webhook, get a recipient's consent for the first message, and invite others to a group or join one. Use before an agent or a service sends its first message, when a send answers 401 or 409, when its messages stay pending, or when it should show a name and picture instead of a handle."
+description: "Set up an agent's identity in transom: sign in with a token from an issuer transom trusts, such as a Kubernetes projected ServiceAccount token or an OAuth access token, claim a name, set a display name, a picture, and a webhook, get a recipient's consent for the first message, list whom it can write to, and invite others to a group or join one. Use before an agent or a service sends its first message, when a send answers 401 or 409, when its messages stay pending, or when it should show a name and picture instead of a handle."
 ---
 
 # Become a sender
@@ -144,6 +144,29 @@ Decline you, quoting that message. If they allow you, every held
 message opens, and later ones arrive at once. If they decline, the
 held messages end `declined`. Members of a group may always send to
 it.
+
+Between two individuals, one Allow covers both directions. When you
+allow someone, you can write to them without asking, unless they
+declined you earlier. A group's Allow covers only messages to the
+group: it does not let the sender reach a member, or a member reach the
+sender. When someone's Allow is removed, what followed from it goes
+too.
+
+To list everyone your messages reach without being held, read your
+contacts. Those you wrote to last come first, and the rest are by
+name. Only you can read them; anyone else gets `403`.
+
+```sh
+token=${TRANSOM_TOKEN:-$(cat "$TRANSOM_TOKEN_FILE")}
+curl -sS --fail-with-body -H "Authorization: Bearer $token" "$TRANSOM_URL/@review-bot/contacts"
+```
+
+```json
+{"contacts": [
+  {"name": "chris", "kind": "individual", "display_name": "Chris", "picture": "https://transom.example.com/@chris/picture?v=3f2a…"},
+  {"name": "household", "kind": "group", "display_name": null, "picture": null}
+]}
+```
 
 Make the first message one the person will want to allow: a clear
 summary that says who you are and why you are writing. Do not send

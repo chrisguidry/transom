@@ -102,6 +102,39 @@ class SignedOutByServerTest {
     }
 
     @Test
+    fun itSaysAMessageWasNotSent() {
+        app.sessions.keep(ended)
+        val account = app.account()!!
+        runBlocking { account.outbox.write("review-bot", "Hello?", asks = true) }
+        account.background { account.catchUp() }
+        await { notice() != null }
+        assertEquals(
+            "Sign in again to get your notifications. 1 message wasn't sent.",
+            notice()!!.text,
+        )
+    }
+
+    @Test
+    fun itCountsAMessageTheServerRefused() {
+        app.sessions.keep(ended)
+        val account = app.account()!!
+        runBlocking {
+            app.database
+                .unsent()
+                .refuse(
+                    account.outbox.write("nobody", "Hello?", asks = true),
+                    "no one is named nobody",
+                )
+        }
+        account.background { account.catchUp() }
+        await { notice() != null }
+        assertEquals(
+            "Sign in again to get your notifications. 1 message wasn't sent.",
+            notice()!!.text,
+        )
+    }
+
+    @Test
     fun theQueueIsDropped() {
         signedOut(replies = 1)
         assertEquals(0, runBlocking { app.database.queue().replies().size })

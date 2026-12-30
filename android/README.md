@@ -44,8 +44,9 @@ it.
 
 ## The end-to-end test
 
-`end-to-end.sh` signs in on an emulator through the Custom Tab and
-answers a question from its notification, against a transom and a
+`end-to-end.sh` signs in on an emulator through the Custom Tab,
+answers a question from its notification, and asks one from the app,
+whose answer comes as a notification, against a transom and a
 `test-issuer` it starts on this machine.  It gets its Redis as the
 tests do, and needs a running emulator with Chrome, such as Android 37
 with Google's APIs, and that emulator's serial, so it never runs on a

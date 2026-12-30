@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use jiff::{Timestamp, ToSpan, tz::TimeZone};
 use serde_json::Value;
 
+use super::answers::{self, answered, clip};
 use super::markdown;
 use super::ongoing::{self, Situation};
 use super::ongoing_section;
@@ -146,9 +147,10 @@ pub(crate) fn inbox(exchanges: &[Value], me: &str, now: Timestamp) -> Inbox {
         .iter()
         .filter(|exchange| !hidden(exchange, &replaced))
         .collect();
-    // An update or an end moves an exchange up, as a new message would.
+    // An update, an end, or an unread answer moves an exchange up, as a
+    // new message would.
     listed.sort_by_cached_key(|exchange| {
-        std::cmp::Reverse(ongoing::updated(exchange).parse::<Timestamp>().ok())
+        std::cmp::Reverse(changed(exchange, me).parse::<Timestamp>().ok())
     });
     let starts = ongoing::starts(&listed);
     let (waiting, rest): (Vec<&Value>, Vec<&Value>) =
@@ -196,15 +198,33 @@ pub(crate) fn inbox(exchanges: &[Value], me: &str, now: Timestamp) -> Inbox {
     }
 }
 
+/// Whether `exchange`'s row is of its answer, which `me` asked for and has
+/// not read, rather than of its message. An ongoing exchange's row stays
+/// the situation's, and its meta says who answered.
+fn of_answer(exchange: &Value, me: &str) -> bool {
+    exchange["ongoing"] != true && answers::unread(exchange, me)
+}
+
+/// The time `exchange`'s row says, and the inbox sorts by.
+fn changed(exchange: &Value, me: &str) -> String {
+    if of_answer(exchange, me) {
+        answers::at(exchange)
+    } else {
+        ongoing::updated(exchange)
+    }
+}
+
 /// One row for each exchange, except that the exchanges one sender sent
 /// one recipient with the same key, which repeat one alert or are the
 /// episodes of one situation, are one row: the newest, saying how many
-/// times it came.
+/// times it came. An unread answer has a row of its own, since each says
+/// something else.
 fn collapse(exchanges: &[&Value], me: &str, now: Timestamp) -> Vec<Row> {
     let mut groups: Vec<Vec<&Value>> = Vec::new();
     let mut keyed: HashMap<(String, String, String), usize> = HashMap::new();
     for &exchange in exchanges {
-        let Some(key) = ongoing::key_of(exchange) else {
+        let key = ongoing::key_of(exchange).filter(|_| !of_answer(exchange, me));
+        let Some(key) = key else {
             groups.push(vec![exchange]);
             continue;
         };
@@ -239,20 +259,37 @@ fn row(group: &[&Value], me: &str, now: Timestamp, starts: Option<&[String]>) ->
     let going_on = ongoing::going_on(exchange);
     let other = if exchange["from"] == me { "to" } else { "from" };
     let situation = ongoing::situation(exchange, starts, now);
-    let mut meta = meta(exchange, me);
+    let news = of_answer(exchange, me);
+    let mut meta = if news {
+        format!("To {}", name(exchange, "to"))
+    } else {
+        meta(exchange, me)
+    };
     if group.len() > 1 && situation.is_none() {
         meta = format!("{meta} · {} times", group.len());
     }
-    let updated = ongoing::updated(exchange);
+    let updated = changed(exchange, me);
     let relative = updated
         .parse::<Timestamp>()
         .map_or_else(|_| updated.clone(), |at| super::inbox::relative(at, now));
     Row {
         id: text(&exchange["id"]),
         ids: group.iter().map(|exchange| text(&exchange["id"])).collect(),
-        title: title(message),
-        excerpt: excerpt(message),
-        pictured: Party::of(exchange, other),
+        title: if news {
+            answered(exchange, me)
+        } else {
+            title(message)
+        },
+        excerpt: if news {
+            title(message)
+        } else {
+            excerpt(message)
+        },
+        pictured: if news {
+            answers::by(exchange)
+        } else {
+            Party::of(exchange, other)
+        },
         meta,
         when: When {
             iso: updated,
@@ -260,7 +297,7 @@ fn row(group: &[&Value], me: &str, now: Timestamp, starts: Option<&[String]>) ->
         },
         unread,
         full: unread || waiting,
-        badge: Badge::of(&exchange["message"]),
+        badge: Badge::of(message).filter(|_| !news),
         choices: if unread || waiting || going_on {
             choices(exchange, me)
         } else {
@@ -310,12 +347,7 @@ fn excerpt(message: &Value) -> String {
         return String::new();
     }
     let line = markdown::first_line(message["body"].as_str().unwrap_or_default());
-    let line = line.trim();
-    let mut excerpt: String = line.chars().take(EXCERPT).collect();
-    if line.chars().count() > EXCERPT {
-        excerpt.push('…');
-    }
-    excerpt
+    clip(line.trim(), EXCERPT)
 }
 
 /// A party's name as a row says it: its display name, or its handle.
@@ -360,33 +392,6 @@ pub(crate) fn meta(exchange: &Value, me: &str) -> String {
     };
     parts.extend(state);
     parts.join(" · ")
-}
-
-/// Who answered and what: `You answered: Restart`, or `Anna answered:
-/// Leave it`, by the choice's label, or the text when there is no choice.
-fn answered(exchange: &Value, me: &str) -> String {
-    let reply = &exchange["reply"];
-    let who = if reply["by"] == me {
-        "You".to_owned()
-    } else {
-        reply["by_name"]
-            .as_str()
-            .map_or_else(|| text(&reply["by"]), str::to_owned)
-    };
-    let said = reply["choice"].as_str().map_or_else(
-        || text(&reply["text"]),
-        |key| {
-            exchange["message"]["choices"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|choice| {
-                    choice["id"] == key || (choice["id"].is_null() && choice["label"] == key)
-                })
-                .map_or_else(|| key.to_owned(), |choice| text(&choice["label"]))
-        },
-    );
-    format!("{who} answered: {said}")
 }
 
 /// How long ago `at` was, as a row says it: `now`, `4m`, `3h`, `Yesterday`,

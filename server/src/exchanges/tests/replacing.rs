@@ -5,7 +5,7 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use super::{JSON, Pair, decide, individual, pair, send};
-use crate::app::testing::request;
+use crate::app::testing::{TestApp, request};
 
 /// Sends `@chris` a message from `token` with `key`, and returns it.
 async fn keyed(pair: &Pair, token: &str, key: &str) -> Value {
@@ -132,6 +132,114 @@ async fn an_empty_key_is_refused() {
     let pair = pair().await;
     let (status, _) = send(&pair.app, &pair.sender, "/@chris", &[("key", "")], "a").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// A message with the key `disk` that `@chris` sent `@review-bot` before
+/// either allowed the other, which waits for consent, once `@chris` allowed
+/// `@review-bot`, so that what he sends next arrives at once.
+async fn held() -> (Pair, Value) {
+    let app = TestApp::new().await;
+    let sender = individual(&app, "review-bot").await;
+    let recipient = individual(&app, "chris").await;
+    let pair = Pair {
+        app,
+        sender,
+        recipient,
+    };
+    let held = asked(&pair, &json!({})).await;
+    send(&pair.app, &pair.sender, "/@chris", &[], "hello").await;
+    decide(&pair.app, &pair.recipient, "chris", "allow").await;
+    (pair, held)
+}
+
+/// Sends `@review-bot` a message from `@chris` with the key `disk` and
+/// `fields`, and returns it.
+async fn asked(pair: &Pair, fields: &Value) -> Value {
+    let mut body = json!({ "summary": "Disk?", "key": "disk" });
+    for (name, value) in fields.as_object().unwrap() {
+        body[name] = value.clone();
+    }
+    let body = body.to_string();
+    let token = &pair.recipient;
+    send(&pair.app, token, "/@review-bot", &[JSON], &body)
+        .await
+        .1
+}
+
+/// The states of the held message, and of one sent later with its key,
+/// once `@review-bot` allows `@chris`, for a later one of `sends` in turn.
+async fn released(sends: &[Value]) -> (Value, Value) {
+    let (pair, held) = held().await;
+    let mut later = Value::Null;
+    for fields in sends {
+        later = asked(&pair, fields).await;
+    }
+    decide(&pair.app, &pair.sender, "review-bot", "allow").await;
+    let state = async |sent: &Value| exchange(&pair, &sent["id"]).await["state"].clone();
+    (state(&held).await, state(&later).await)
+}
+
+#[tokio::test]
+async fn a_held_message_let_through_replaces_no_later_one() {
+    let ongoing = json!({ "ongoing": true });
+    let end = json!({ "end": true });
+    let cases = [
+        (vec![json!({})], "open"),
+        (vec![ongoing.clone()], "open"),
+        (vec![ongoing, end], "ended"),
+    ];
+    for (sends, later) in cases {
+        let states = released(&sends).await;
+        assert_eq!(states, (json!("replaced"), json!(later)), "{sends:?}");
+    }
+}
+
+#[tokio::test]
+async fn of_two_held_messages_let_through_the_later_one_stays() {
+    for fields in [json!({}), json!({ "ongoing": true })] {
+        let app = TestApp::new().await;
+        let sender = individual(&app, "review-bot").await;
+        let recipient = individual(&app, "chris").await;
+        let pair = Pair {
+            app,
+            sender,
+            recipient,
+        };
+        let older = asked(&pair, &json!({})).await;
+        let later = asked(&pair, &fields).await;
+        decide(&pair.app, &pair.sender, "review-bot", "allow").await;
+        let states = [
+            exchange(&pair, &older["id"]).await["state"].clone(),
+            exchange(&pair, &later["id"]).await["state"].clone(),
+        ];
+        assert_eq!(states, ["replaced", "open"], "{fields}");
+    }
+}
+
+#[tokio::test]
+async fn a_later_message_that_comes_while_one_is_let_through_replaces_it() {
+    use crate::exchanges::{records, replacing};
+    let (pair, held) = held().await;
+    let app = &pair.app.app;
+    let found = records::load(&app.store, held["id"].as_str().unwrap()).await;
+    let records::Found::Exchange(mut releasing) = found.unwrap() else {
+        panic!("the held message is stored");
+    };
+    releasing.state = records::State::Open;
+    let mut pipe = redis::pipe();
+    pipe.atomic();
+    let replacing = replacing::release(app, &mut releasing, &mut pipe)
+        .await
+        .unwrap();
+    let later = asked(&pair, &json!({})).await;
+    replacing::write(app, &mut releasing, &pipe, replacing)
+        .await
+        .unwrap();
+    let states = [
+        exchange(&pair, &held["id"]).await["state"].clone(),
+        exchange(&pair, &later["id"]).await["state"].clone(),
+    ];
+    assert_eq!(states, ["replaced", "open"]);
 }
 
 /// A second message with `@chris`'s first message's key, which replaces

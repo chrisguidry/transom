@@ -14,6 +14,9 @@ use super::Heard;
 use crate::exchange::{Exchange, Reply};
 use crate::inbox::Sending;
 
+/// How long a request may take.
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Why a request did not succeed.
 #[derive(Debug)]
 pub enum Failure {
@@ -221,20 +224,27 @@ impl Client {
         self.http.request(method, url).bearer_auth(&self.token)
     }
 
-    fn request(&self, method: Method, url: Url) -> RequestBuilder {
+    pub(crate) fn request(&self, method: Method, url: Url) -> RequestBuilder {
         self.signed(method, url)
             .header("Accept", "application/json")
     }
 
     async fn send(&self, request: RequestBuilder) -> Result<Response, Failure> {
-        let response = request.timeout(Duration::from_secs(30)).send().await?;
+        self.answered(request.timeout(TIMEOUT).send().await?).await
+    }
+
+    /// `response`, unless it says that the request did not succeed.
+    pub(crate) async fn answered(&self, response: Response) -> Result<Response, Failure> {
         if response.status().is_success() {
             return Ok(response);
         }
         Err(self.report(Failure::of(response).await))
     }
 
-    async fn json<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, Failure> {
+    pub(crate) async fn json<T: DeserializeOwned>(
+        &self,
+        request: RequestBuilder,
+    ) -> Result<T, Failure> {
         let response = self.send(request).await?;
         Ok(response.json().await?)
     }

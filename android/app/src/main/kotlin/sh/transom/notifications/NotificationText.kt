@@ -15,6 +15,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import sh.transom.exchange.Block
 import sh.transom.exchange.Markdown
 import sh.transom.exchange.Message
+import sh.transom.exchange.Reply
 
 /**
  * A message as a notification's text: its summary as a bold first line, then its body, which
@@ -22,11 +23,20 @@ import sh.transom.exchange.Message
  * Markdown, so each block becomes lines of text with the bold, italics, strikethrough, and code of
  * its spans, and the message's own images, which a notification does not draw, are left out.
  */
-internal fun notificationText(message: Message, markdown: Markdown): CharSequence {
+internal fun notificationText(message: Message, markdown: Markdown): CharSequence =
+    text(message.summary, markdown.body(message.body.orEmpty(), message.attachments).blocks)
+
+/**
+ * A reply as a notification's text, as a message's is: the label of the choice it [chose], if any,
+ * as a bold first line, then its text.
+ */
+internal fun notificationText(chose: String?, markdown: Markdown, reply: Reply): CharSequence =
+    text(chose, markdown.reply(reply.text.orEmpty()))
+
+private fun text(first: String?, blocks: List<Block>): CharSequence {
     val text = SpannableStringBuilder()
-    message.summary?.takeIf { it.isNotEmpty() }?.let { text.styled(it, StyleSpan(Typeface.BOLD)) }
-    val body = markdown.body(message.body.orEmpty(), message.attachments).blocks
-    text.blocks(body, "")
+    first?.takeIf { it.isNotEmpty() }?.let { text.styled(it, StyleSpan(Typeface.BOLD)) }
+    text.blocks(blocks, "")
     return text
 }
 

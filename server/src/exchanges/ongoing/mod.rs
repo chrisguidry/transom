@@ -19,7 +19,7 @@ pub(crate) mod ending;
 pub(crate) mod lapses;
 pub(crate) mod outbox;
 pub(crate) mod posting;
-mod script;
+pub(super) mod script;
 pub(crate) mod situation;
 
 use std::sync::Arc;
@@ -104,6 +104,7 @@ pub(crate) async fn patch(
         exchange: Some(&id),
         issuer: app.issuers.name_of(&verified.issuer),
         via: Via::Http,
+        once: None,
     };
     let posted = posting::post(&app, &sending, incoming.fields, incoming.attachments).await?;
     respond(&app, &sender.id, posted, wait).await

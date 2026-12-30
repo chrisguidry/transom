@@ -10,6 +10,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,8 +18,10 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -77,70 +80,72 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize()) {
                     Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
                         val state = signIn.state
-                        // The places open over the inbox, if any, kept when the activity is made
-                        // again, as after the phone turns.
-                        var places by rememberSaveable { mutableStateOf(emptyList<Place>()) }
-                        LaunchedEffect(requested) {
-                            requested?.let {
-                                places = listOf(it)
-                                requested = null
-                            }
-                        }
-                        val signedIn = state is SignInState.SignedIn
-                        LaunchedEffect(signedIn) { if (signedIn) notifications.askOnce() }
-                        val signOut = {
-                            places = emptyList()
-                            signIn.signOut()
-                        }
-                        TopBar(
-                            (state as? SignInState.SignedIn)?.session?.name,
-                            notifications.on,
-                            onHome = { places = emptyList() },
-                            onBell = notifications::pressed,
-                            onSettings = { places = listOf(Place.Settings) },
-                            onSignOut = signOut,
-                        )
-                        // The web UI's main column is 42rem at most, so a
-                        // tablet reads the same line lengths.
-                        val column =
-                            Modifier.widthIn(max = 672.dp)
-                                .fillMaxWidth()
-                                .align(Alignment.CenterHorizontally)
-                        // An if rather than a when: a when over the sealed
-                        // state compiles a branch for a state that cannot
-                        // exist, which no test can reach.
-                        if (state is SignInState.SignedIn) {
-                            app.account()?.let {
-                                val settings =
-                                    SettingsActions(
-                                        notifications.on,
-                                        onNotificationSettings = notifications::openSettings,
-                                        onRenamed = signIn::renamed,
-                                        onSignOut = signOut,
-                                        googlePlay = app.googlePlay,
-                                        delivery = app.delivery(),
-                                        onDelivery = app::deliverBy,
-                                    )
-                                SignedInScreens(
-                                    it,
-                                    places,
-                                    { next -> places = next },
-                                    settings,
-                                    column,
-                                )
-                            }
-                        } else if (state is SignInState.SignedOut) {
-                            SignInScreen(
-                                state.problem,
-                                state.working,
-                                onContinue = { signIn.begin(it, ::openCustomTab) },
-                                modifier = column,
-                                remembered = app.preferences.server.orEmpty(),
-                            )
-                        }
+                        val session = (state as? SignInState.SignedIn)?.session
+                        // Everything on screen, and what it saves, belongs to one sign-in, so the
+                        // next person to sign in on this phone sees none of it, however the last
+                        // one's session ended. A rename keeps the session, and the place with it.
+                        key(session?.server, session?.token) { Screens(state) }
                     }
                 }
             }
+        }
+    }
+
+    /** What the app shows in [state]: the top bar, and the signed-in app or the sign-in screen. */
+    @Composable
+    private fun ColumnScope.Screens(state: SignInState) {
+        // The places open over the inbox, if any, kept when the activity is made again, as after
+        // the phone turns.
+        var places by rememberSaveable { mutableStateOf(emptyList<Place>()) }
+        LaunchedEffect(requested) {
+            requested?.let {
+                places = listOf(it)
+                requested = null
+            }
+        }
+        val signedIn = state is SignInState.SignedIn
+        LaunchedEffect(signedIn) { if (signedIn) notifications.askOnce() }
+        TopBar(
+            (state as? SignInState.SignedIn)?.session?.name,
+            notifications.on,
+            onHome = { places = emptyList() },
+            onBell = notifications::pressed,
+            onSettings = { places = listOf(Place.Settings) },
+            onSignOut = signIn::signOut,
+        )
+        // The web UI's main column is 42rem at most, so a tablet reads the same line lengths.
+        val column =
+            Modifier.widthIn(max = 672.dp).fillMaxWidth().align(Alignment.CenterHorizontally)
+        // An if rather than a when: a when over the sealed state compiles a branch for a state that
+        // cannot exist, which no test can reach.
+        if (state is SignInState.SignedIn) {
+            app.account()?.let {
+                val settings =
+                    SettingsActions(
+                        notifications.on,
+                        onNotificationSettings = notifications::openSettings,
+                        onRenamed = signIn::renamed,
+                        onSignOut = signIn::signOut,
+                        googlePlay = app.googlePlay,
+                        delivery = app.delivery(),
+                        onDelivery = app::deliverBy,
+                    )
+                SignedInScreens(
+                    it,
+                    places,
+                    { next -> places = next },
+                    settings,
+                    column,
+                )
+            }
+        } else if (state is SignInState.SignedOut) {
+            SignInScreen(
+                state.problem,
+                state.working,
+                onContinue = { signIn.begin(it, ::openCustomTab) },
+                modifier = column,
+                remembered = app.preferences.server.orEmpty(),
+            )
         }
     }
 

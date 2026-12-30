@@ -1,10 +1,14 @@
 //! The exchanges' HTTP interface, end to end against a real Redis and a
 //! real token issuer.
 
+mod answered;
+mod answering_back;
 mod attachments;
 mod consent;
+mod contacts;
 mod counting;
 mod feed;
+mod idempotency;
 mod joining;
 mod legs;
 mod listing;

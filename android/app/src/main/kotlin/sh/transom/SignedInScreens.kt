@@ -21,6 +21,9 @@ import sh.transom.settings.DevicesScreen
 import sh.transom.settings.LicensesScreen
 import sh.transom.settings.SettingsActions
 import sh.transom.settings.SettingsScreen
+import sh.transom.writing.NewMessageScreen
+import sh.transom.writing.UnsentActions
+import sh.transom.writing.UnsentScreen
 
 /**
  * The signed-in app: the inbox, or the last of the [places] over it, which the system's back
@@ -30,7 +33,8 @@ import sh.transom.settings.SettingsScreen
  * The app has a handful of screens, each with one argument at most, so the navigator is this list
  * rather than navigation-compose, which would add routes and a library for what a list of [Place]s
  * and a [BackHandler] do. Each place's saved state is held under the place as its key, so the inbox
- * keeps its scroll position while an exchange is open.
+ * keeps its scroll position while an exchange is open, and a new message what the person has
+ * written.
  *
  * While the app is on screen, at least started, it follows [account]'s live feed, as the web inbox
  * follows its own, and stops when the app leaves the screen.
@@ -51,6 +55,8 @@ fun SignedInScreens(
     // from an exchange, and its list restores its scroll position into the same items.
     val inbox by
         remember(account) { account.store.inbox(account.name) }.collectAsStateWithLifecycle(null)
+    val unsent by
+        remember(account) { account.store.unsent() }.collectAsStateWithLifecycle(emptyList())
     BackHandler(enabled = places.isNotEmpty()) { go(places.dropLast(1)) }
     val open = { place: Place -> go(places + place) }
     val scope = rememberCoroutineScope()
@@ -63,15 +69,50 @@ fun SignedInScreens(
                     scope.launch { ids.forEach { account.outbox.mark(it, read = false) } }
                 },
                 onAnswer = { id, key -> scope.launch { account.outbox.reply(id, choice = key) } },
+                onWrite = { open(Place.NewMessage()) },
+                unsent =
+                    UnsentActions(
+                        onOpen = { open(Place.Unsent(it)) },
+                        onChange = open,
+                        onDrop = { account.background { account.outbox.drop(it) } },
+                    ),
             )
         }
     val saved = rememberSaveableStateHolder()
+    // Another place where the last of them was, such as the exchange a sent message made.
+    val replace = { place: Place -> go(places.dropLast(1) + place) }
     val here = places.lastOrNull()
     saved.SaveableStateProvider(here ?: INBOX) {
         when (here) {
-            null -> InboxScreen(account.name, inbox, account.pictures, actions, modifier)
+            null -> InboxScreen(account.name, inbox, account.pictures, actions, modifier, unsent)
             is Place.Exchange ->
-                ExchangeScreen(account, here.id, { open(Place.Members(it)) }, modifier)
+                ExchangeScreen(
+                    account,
+                    here.id,
+                    onGroup = { open(Place.Members(it)) },
+                    onWrite = { open(Place.NewMessage(it)) },
+                    modifier,
+                )
+            is Place.NewMessage ->
+                NewMessageScreen(
+                    account,
+                    here,
+                    onSent = {
+                        // The next new message begins empty rather than as this one was.
+                        saved.removeState(here)
+                        replace(Place.Unsent(it))
+                    },
+                    modifier,
+                )
+            is Place.Unsent ->
+                UnsentScreen(
+                    account,
+                    here.key,
+                    onSent = { replace(Place.Exchange(it)) },
+                    onChange = replace,
+                    onGone = { go(places - here) },
+                    modifier,
+                )
             // Leaving a group takes its exchanges with it, so the inbox is where to go next.
             is Place.Members -> MembersScreen(account, here.group, { go(emptyList()) }, modifier)
             Place.Settings -> SettingsScreen(account, settings, open, modifier)

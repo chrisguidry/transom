@@ -12,28 +12,25 @@ import sh.transom.notifications.Channels
 
 /**
  * The one notification that says the server ended the session, so notifications stopped until the
- * person signs in again, and how many queued replies were dropped with it. It opens the app on the
- * sign-in screen, and goes once the person signs in again.
+ * person signs in again, and how many queued replies and messages were dropped with it. It opens
+ * the app on the sign-in screen, and goes once the person signs in again.
  */
 class SignedOutNotification(private val context: Context) {
     private val manager = NotificationManagerCompat.from(context)
 
-    /** Posts the notification, saying that [dropped] replies were never sent. */
+    /** Posts the notification, saying how many [replies] and [messages] were never sent. */
     // Android drops a notification posted without the permission to post one, as it does the
     // exchanges', and the bell in the top bar asks for it.
     @SuppressLint("MissingPermission")
-    fun show(dropped: Int) {
-        val again = context.getString(R.string.signed_out_text)
-        val text =
-            if (dropped == 0) again
-            else {
-                "$again " +
-                    context.resources.getQuantityString(
-                        R.plurals.signed_out_dropped,
-                        dropped,
-                        dropped,
-                    )
-            }
+    fun show(replies: Int, messages: Int) {
+        val dropped =
+            listOf(
+                    R.plurals.signed_out_dropped to replies,
+                    R.plurals.signed_out_dropped_messages to messages,
+                )
+                .filter { (_, count) -> count > 0 }
+                .map { (said, count) -> context.resources.getQuantityString(said, count, count) }
+        val text = (listOf(context.getString(R.string.signed_out_text)) + dropped).joinToString(" ")
         val notification =
             NotificationCompat.Builder(context, Channels.DELIVERY)
                 .setSmallIcon(R.drawable.ic_notification)

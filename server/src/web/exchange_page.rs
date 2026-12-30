@@ -21,6 +21,7 @@ pub(crate) struct ReplyPage {
     by: String,
     when: LongWhen,
     choice: Option<String>,
+    /// Its text, rendered as HTML.
     text: Option<String>,
 }
 
@@ -43,9 +44,17 @@ struct ExchangePage {
     reply: Option<ReplyPage>,
     choices: Vec<ChoicePage>,
     prompt: String,
+    /// The viewer, when loading the page reads the exchange.
     reader: Option<String>,
+    /// Where the page reads someone else's answer to what the viewer asked,
+    /// once the viewer can see it.
+    answered: Option<String>,
     can_reply: bool,
     can_withdraw: bool,
+    /// What a message held for consent waits for, as its sender reads it.
+    held: Option<String>,
+    /// The handle of the other party, when the viewer can write to it.
+    write_to: Option<String>,
     /// What the confirmation of End asks, when the viewer may end the
     /// exchange: whom it ends for.
     end_for: Option<String>,
@@ -62,6 +71,10 @@ struct ExchangePage {
 pub(crate) struct Role {
     pub(crate) recipient: bool,
     pub(crate) sender: bool,
+    /// Whether it is the sender, and someone else's reply is news to it.
+    pub(crate) told: bool,
+    /// The handle of the exchange's other party, when it can write to them.
+    pub(crate) write_to: Option<String>,
 }
 
 /// Whom ending `exchange` ends it for, as its confirmation asks, when
@@ -78,6 +91,29 @@ fn end_for(exchange: &Value, role: &Role) -> Option<String> {
         format!("End for everyone in {to}?")
     } else {
         format!("End for {to}?")
+    })
+}
+
+/// The reply `exchange` has, a choice in it by its label among `choices`.
+fn reply(exchange: &Value, choices: &[ChoicePage]) -> Option<ReplyPage> {
+    let reply = exchange["reply"].as_object()?;
+    let label_of = |key: &str| {
+        choices
+            .iter()
+            .find(|choice| choice.key == key)
+            .map_or(key.to_owned(), |choice| choice.label.clone())
+    };
+    Some(ReplyPage {
+        by: reply.get("by_name").and_then(Value::as_str).map_or_else(
+            || reply.get("by").map(text).unwrap_or_default(),
+            str::to_owned,
+        ),
+        when: when(reply.get("at").unwrap_or(&Value::Null)),
+        choice: reply.get("choice").and_then(Value::as_str).map(label_of),
+        text: reply
+            .get("text")
+            .and_then(Value::as_str)
+            .map(markdown::render_reply),
     })
 }
 
@@ -118,21 +154,7 @@ pub(crate) fn exchange(me: &str, exchange: &Value, role: &Role) -> Result<Respon
             description: markdown::render(choice["description"].as_str().unwrap_or_default()),
         })
         .collect();
-    let label_of = |key: &str| {
-        choices
-            .iter()
-            .find(|choice| choice.key == key)
-            .map_or(key.to_owned(), |choice| choice.label.clone())
-    };
-    let reply = exchange["reply"].as_object().map(|reply| ReplyPage {
-        by: reply.get("by_name").and_then(Value::as_str).map_or_else(
-            || reply.get("by").map(text).unwrap_or_default(),
-            str::to_owned,
-        ),
-        when: when(reply.get("at").unwrap_or(&Value::Null)),
-        choice: reply.get("choice").and_then(Value::as_str).map(label_of),
-        text: reply.get("text").and_then(Value::as_str).map(str::to_owned),
-    });
+    let reply = reply(exchange, &choices);
     let links = message["link"]
         .as_array()
         .map(Vec::as_slice)
@@ -153,6 +175,7 @@ pub(crate) fn exchange(me: &str, exchange: &Value, role: &Role) -> Result<Respon
     let situation = super::ongoing::situation(exchange, None, jiff::Timestamp::now());
     page(&ExchangePage {
         me: Some(me.to_owned()),
+        answered: role.told.then(|| format!("/exchanges/{id}/@{me}")),
         id,
         summary: title(message),
         body,
@@ -167,9 +190,14 @@ pub(crate) fn exchange(me: &str, exchange: &Value, role: &Role) -> Result<Respon
             .filter(|prompt| !prompt.is_empty())
             .unwrap_or("Add a note, if you like")
             .to_owned(),
-        reader: role.recipient.then(|| me.to_owned()),
+        reader: (role.recipient && !role.told).then(|| me.to_owned()),
         can_reply: exchange["replyable"] == true,
         can_withdraw: role.sender && (open || state == "pending"),
+        held: (role.sender && state == "pending").then(|| {
+            let to = Party::of(exchange, "to").name;
+            format!("Your message waits until {to} allows you.")
+        }),
+        write_to: role.write_to.clone(),
         end_for: end_for(exchange, role),
         live: open || state == "pending",
         revision: ongoing.then(|| exchange["revision"].as_u64()).flatten(),

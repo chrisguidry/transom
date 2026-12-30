@@ -15,7 +15,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::account::{Command, Phase, Show, Snapshot};
 use crate::settings::Places;
-use crate::{devices, exchange, groups, inbox, settings, signin};
+use crate::{devices, exchange, groups, inbox, settings, signin, writing};
 
 type Refresh = Rc<dyn Fn(&Rc<Shell>)>;
 
@@ -36,6 +36,8 @@ pub struct Shell {
     /// again when anything in it changes, and decoding a picture for
     /// each row each time would hold up the window.
     pub textures: RefCell<HashMap<String, gtk::gdk::Texture>>,
+    /// The messages a person left unfinished on their pages.
+    pub drafts: RefCell<writing::drafts::Drafts>,
 }
 
 impl Shell {
@@ -99,6 +101,20 @@ impl Shell {
         exchange::screen::open(self, id, reply);
     }
 
+    /// Opens exchange `id` in the place of `page`, so going back from it
+    /// goes to what was under `page`.
+    pub fn replace_with_exchange(self: &Rc<Self>, page: &adw::NavigationPage, id: &str) {
+        let on_top = self.navigation.visible_page().as_ref() == Some(page);
+        if on_top {
+            self.navigation.pop();
+            self.open_exchange(id, false);
+        }
+    }
+
+    pub fn open_writing(self: &Rc<Self>, start: writing::screen::Start) {
+        writing::screen::open(self, start);
+    }
+
     pub fn open_members(self: &Rc<Self>, group: &str) {
         groups::screen::open(self, group);
     }
@@ -122,6 +138,12 @@ impl Shell {
         gtk::UriLauncher::new(address).launch(parent, gio::Cancellable::NONE, |_| {});
     }
 
+    /// Whether the person can see `page`: it is on top, in the window
+    /// they are in.
+    pub fn in_sight(&self, page: &adw::NavigationPage) -> bool {
+        self.window.is_active() && self.navigation.visible_page().as_ref() == Some(page)
+    }
+
     /// Brings the window to the front. `token` is what the desktop gave
     /// for the click that asked for it; without one, the desktop may only
     /// flag the window instead of focusing it.
@@ -140,9 +162,15 @@ impl Shell {
         };
         if page != "main" {
             self.navigation.pop_to_tag("inbox");
+            self.drafts.borrow_mut().clear();
         }
         self.stack.set_visible_child_name(page);
         *self.snapshot.borrow_mut() = snapshot;
+        self.refresh();
+    }
+
+    /// Has every page draw itself again.
+    fn refresh(self: &Rc<Self>) {
         let refreshers: Vec<Refresh> = {
             let mut refreshers = self.refreshers.borrow_mut();
             refreshers
@@ -212,6 +240,7 @@ pub fn build(
         snapshot: RefCell::new(snapshots.borrow().clone()),
         refreshers: RefCell::new(Vec::new()),
         textures: RefCell::new(HashMap::new()),
+        drafts: RefCell::default(),
     });
 
     let starting = adw::ToolbarView::new();
@@ -234,6 +263,17 @@ pub fn build(
     shell.watch(&inbox_page, move |shell| {
         refresh_inbox(shell);
         refresh_signin(shell);
+    });
+
+    // A page reads what came to it while the window was behind others
+    // once the person comes back.
+    shell.window.connect_is_active_notify({
+        let shell = Rc::downgrade(&shell);
+        move |_| {
+            if let Some(shell) = shell.upgrade() {
+                shell.refresh();
+            }
+        }
     });
 
     let updating = shell.clone();

@@ -90,10 +90,6 @@ class ConnectionServiceTest {
         )
     }
 
-    private fun boot(action: String) {
-        BootReceiver().onReceive(app, Intent(action))
-    }
-
     @Test
     fun theBootStartsItWhileSignedIn() {
         app.sessions.keep(Session(server.url, server.tokenFor("bob"), "bob"))

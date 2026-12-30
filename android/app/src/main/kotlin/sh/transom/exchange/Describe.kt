@@ -34,7 +34,8 @@ val Message.title: String
  * characters, or nothing when the body's first line is already the title, as the web makes it.
  */
 val Message.excerpt: String
-    get() = if (summary.isNullOrEmpty()) "" else cut(firstLine(body.orEmpty()).trim(), 120)
+    get() =
+        if (summary.isNullOrEmpty()) "" else cut(firstLine(body.orEmpty()).trim(), EXCERPT_LENGTH)
 
 private fun cut(line: String, most: Int): String {
     val characters = line.codePoints().toArray()
@@ -42,6 +43,7 @@ private fun cut(line: String, most: Int): String {
 }
 
 private const val TITLE_LENGTH = 80
+private const val EXCERPT_LENGTH = 120
 
 /**
  * How long ago [this] was at [now], as a row says it: `now`, `4m`, `3h`, `Yesterday`, a weekday
@@ -82,6 +84,7 @@ fun Instant.inFull(twentyFourHours: Boolean, zone: ZoneId = ZoneId.systemDefault
  * answer`. An open exchange says nothing of its state, since its section already does. An answer
  * this phone has not sent yet, an end it has not sent yet, and an answer that was not used come
  * before the exchange's own state. An ongoing exchange that ended says how, as [howItEnded] does.
+ * The row of an unread answer says only who the message went to, since its title is the answer.
  */
 fun InboxEntry.meta(name: String): String {
     val me = "@$name"
@@ -93,7 +96,7 @@ fun InboxEntry.meta(name: String): String {
         parts += exchange.fromName ?: exchange.from
         if (exchange.to != me) parts += "to ${exchange.toName ?: exchange.to}"
     }
-    standing(me)?.let { parts += it }
+    if (lost != null || news(name) == null) standing(me)?.let { parts += it }
     return parts.joinToString(" · ")
 }
 
@@ -106,8 +109,13 @@ private fun InboxEntry.standing(me: String): String? {
     if (lost != null && lost.changed) return exchange.changedFirst(lost)
     if (lost != null && reply != null) return exchange.notUsed(lost, reply)
     return when (exchange.state) {
+        // An ongoing question stays open once it is answered, until an update asks it again.
         State.OPEN ->
-            if (exchange.from == me && exchange.question) "Waiting for an answer" else null
+            when {
+                exchange.ongoing && reply != null -> answered(reply, me)
+                exchange.from == me && exchange.question -> "Waiting for an answer"
+                else -> null
+            }
         State.PENDING -> "Waiting to be accepted"
         State.REPLIED -> reply?.let { answered(it, me) } ?: "Answered"
         State.EXPIRED -> if (exchange.question) "Expired unanswered" else "Expired"
@@ -122,10 +130,18 @@ private fun InboxEntry.standing(me: String): String? {
 /** An end this phone has queued, in words. */
 private const val ENDING = "Ending, not sent yet"
 
-/** Who answered and what. */
-private fun InboxEntry.answered(reply: Reply, me: String): String {
-    val who = if (reply.by == me) "You" else reply.byName ?: reply.by
-    return "$who answered: ${exchange.said(reply.choice, reply.text)}"
+private fun InboxEntry.answered(reply: Reply, me: String): String =
+    exchange.answered(reply, me.removePrefix("@"))
+
+/**
+ * Who answered [this] exchange and what, as [name] reads it: `You answered: Restart`, or `Anna
+ * answered: Leave it`, by the choice's label, or the first line of the text without its Markdown,
+ * cut at 120 characters.
+ */
+internal fun Exchange.answered(reply: Reply, name: String): String {
+    val who = if (reply.by == "@$name") "You" else reply.byName ?: reply.by
+    val text = cut(firstLine(reply.text.orEmpty()).trim(), EXCERPT_LENGTH)
+    return "$who answered: ${said(reply.choice, text)}"
 }
 
 /**
@@ -160,11 +176,13 @@ fun Exchange.changedFirst(mine: Sending): String =
  * `Alertmanager (@alertmanager) to Chris (@chris) · Thu, Nov 5 at 12:29 PM`, as the web's exchange
  * page begins, with where it stands in words once it is no longer open. The time is when the
  * situation started, for an ongoing exchange, and an open one says how long it has gone on. With
- * [onGroup], the recipient is a group, and its name is a link that calls it.
+ * [onGroup], the recipient is a group, and its name is a link that calls it. [name] is who reads
+ * it.
  */
 @Composable
 fun ExchangeMeta(
     entry: InboxEntry,
+    name: String,
     onGroup: (() -> Unit)?,
     now: Instant,
     modifier: Modifier = Modifier,
@@ -181,7 +199,9 @@ fun ExchangeMeta(
             else withLink(LinkAnnotation.Clickable(exchange.to, link) { onGroup() }) { append(to) }
             append(" · ${exchange.started.inFull(twentyFourHours)}")
             exchange.lasting(now, twentyFourHours, ZoneId.systemDefault())?.let { append(" · $it") }
-            entry.copy(sending = null, lost = null).standingOnPage()?.let { append(" · $it") }
+            entry.copy(sending = null, lost = null).standingOnPage("@$name")?.let {
+                append(" · $it")
+            }
         },
         modifier,
     )
@@ -191,5 +211,9 @@ fun ExchangeMeta(
  * Where an exchange stands on its own page, which shows the reply itself, and this phone's own
  * reply while it is not sent or was not used.
  */
-private fun InboxEntry.standingOnPage(): String? =
-    if (exchange.state == State.REPLIED) "Answered" else standing("")
+private fun InboxEntry.standingOnPage(me: String): String? =
+    when {
+        exchange.state == State.REPLIED -> "Answered"
+        exchange.state == State.OPEN && !ending -> null
+        else -> standing(me)
+    }

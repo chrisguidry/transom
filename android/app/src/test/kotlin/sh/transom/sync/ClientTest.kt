@@ -11,6 +11,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import sh.transom.exchange.State
+import sh.transom.signin.OtherServer
 import sh.transom.testserver.NOWHERE
 import sh.transom.testserver.TestServer
 import sh.transom.testserver.accept
@@ -20,6 +21,7 @@ import sh.transom.testserver.send
 @RunWith(RobolectricTestRunner::class)
 class ClientTest {
     @get:Rule val server = TestServer()
+    @get:Rule val other = OtherServer()
 
     private lateinit var alice: String
     private lateinit var bob: String
@@ -117,5 +119,14 @@ class ClientTest {
         assertThrows(IOException::class.java) {
             runBlocking { Client(NOWHERE, bob).exchange("01JB") }
         }
+    }
+
+    /** A page some other server or a proxy answers with is no answer of transom's. */
+    @Test
+    fun failsWhenWhatAnswersIsNotTransom() {
+        assertThrows(IOException::class.java) {
+            runBlocking { Client(other.url, bob).exchange("01JB") }
+        }
+        assertThrows(IOException::class.java) { runBlocking { Client(other.url, bob).end("01JB") } }
     }
 }

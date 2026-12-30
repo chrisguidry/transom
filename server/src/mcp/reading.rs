@@ -46,7 +46,8 @@ pub(crate) struct Inbox {
     state: Option<String>,
     /// Only questions, or only notifications.
     question: Option<bool>,
-    /// Only what you have, or have not, read.
+    /// Only what you have, or have not, read. False also lists what you
+    /// sent that no one has answered, which has no read field.
     read: Option<bool>,
     /// How many to return, newest first: 50 unless you say.
     limit: Option<usize>,
@@ -117,8 +118,10 @@ impl Tools {
     }
 
     #[tool(
-        description = "Answer a question sent to you, with one of its choices, text, or both. \
-        A message without choices or a prompt asks nothing and takes no reply."
+        description = "Answer a question sent to you, by a person or an agent, with one of its \
+        choices, text, or both. Text is Markdown. An empty prompt asks for text without saying \
+        what for: read the message and answer it. A message without choices or a prompt asks \
+        nothing and takes no reply."
     )]
     async fn reply(
         &self,
@@ -139,7 +142,12 @@ impl Tools {
         Ok(result(outcome.await))
     }
 
-    #[tool(description = "List your exchanges, sent and received, newest first.")]
+    #[tool(
+        description = "List your exchanges, sent and received, newest first. People start \
+        messages too: state open with question true finds what someone asked you, which has \
+        waiting: true until you reply. One you sent has read: false once someone answers it, \
+        until you mark it read."
+    )]
     async fn inbox(
         &self,
         Parameters(filters): Parameters<Inbox>,
@@ -160,7 +168,8 @@ impl Tools {
     }
 
     #[tool(
-        description = "Mark exchanges you received read: by their ids, or every one up to a time."
+        description = "Mark exchanges read, those you received and the answers to those you \
+        sent: by their ids, or every one up to a time."
     )]
     async fn mark_read(
         &self,

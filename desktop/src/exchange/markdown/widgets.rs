@@ -34,6 +34,8 @@ struct Builder<'a> {
     /// Whether a link that may not be followed is open, so its closing
     /// tag is left out too.
     dead_link: bool,
+    /// Whether a line break in the text is one in what is drawn.
+    breaks: bool,
 }
 
 impl Builder<'_> {
@@ -220,7 +222,7 @@ impl Builder<'_> {
                 let _ = write!(self.markup, "<tt>{}</tt>", escape(&text));
             }
             Event::Html(text) | Event::InlineHtml(text) => self.markup.push_str(&escape(&text)),
-            Event::SoftBreak => self.markup.push(' '),
+            Event::SoftBreak => self.markup.push(if self.breaks { '\n' } else { ' ' }),
             Event::HardBreak => self.markup.push('\n'),
             Event::TaskListMarker(done) => self.markup.push_str(if done { "☑ " } else { "☐ " }),
             Event::Rule => {
@@ -276,6 +278,21 @@ pub fn render(
     markdown: &str,
     attachments: &[Attachment],
 ) -> (gtk::Box, Vec<String>) {
+    draw(shell, markdown, attachments, false)
+}
+
+/// A reply's `markdown` as a column of widgets. Its line breaks are kept,
+/// since a person who typed them meant them.
+pub fn render_reply(shell: &Rc<Shell>, markdown: &str) -> gtk::Box {
+    draw(shell, markdown, &[], true).0
+}
+
+fn draw(
+    shell: &Rc<Shell>,
+    markdown: &str,
+    attachments: &[Attachment],
+    breaks: bool,
+) -> (gtk::Box, Vec<String>) {
     let root = block();
     root.add_css_class("body");
     let mut builder = Builder {
@@ -289,6 +306,7 @@ pub fn render(
         table: None,
         classes: Vec::new(),
         dead_link: false,
+        breaks,
     };
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;

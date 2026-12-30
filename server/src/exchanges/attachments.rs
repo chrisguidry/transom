@@ -31,7 +31,7 @@ const MOST_IMAGES: usize = 10;
 const MOST_IN_ALL: usize = 20 * 1024 * 1024;
 
 /// An image as it arrives: the name the sender gave it, and its bytes.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Attachment {
     pub(crate) name: String,
     pub(crate) bytes: Bytes,

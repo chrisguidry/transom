@@ -28,7 +28,8 @@ use crate::sync::Heard;
 use crate::sync::client::Client;
 use crate::sync::outbox::{Origin, Outbox, Queued};
 use crate::tray::{self, Menu, Tray};
-use delivery::Delivery;
+use crate::writing::Message;
+use delivery::{Delivery, Retry};
 use session::Running;
 
 /// What the window asks of the account.
@@ -48,6 +49,16 @@ pub enum Command {
         read: bool,
     },
     Withdraw(String),
+    /// Send this message, in place of the refused one with the key
+    /// `instead_of` that it changes.
+    Write {
+        message: Message,
+        instead_of: Option<String>,
+    },
+    /// Keep this refused message as the person changed it, still refused.
+    Rewrite(Message),
+    /// Drop the unsent message with this key.
+    Drop(String),
     /// End this ongoing exchange for everyone it went to.
     End(String),
     /// The person has seen that their answer to this exchange was not
@@ -103,6 +114,13 @@ pub enum Phase {
 pub struct Snapshot {
     pub phase: Phase,
     pub entries: Vec<Entry>,
+    /// The messages written here that are not sent yet, or were refused.
+    pub unsent: Vec<Message>,
+    /// The exchange each message sent since the app started made, by the
+    /// message's key, for the page it was written on to go to.
+    pub sent: HashMap<String, String>,
+    /// Whether the outbox waits to try again, since its last try failed.
+    pub stalled: bool,
     /// Whether the server's list has arrived since the app started.
     pub loaded: bool,
     pub connected: bool,
@@ -158,10 +176,13 @@ pub struct Account<N, T> {
     /// Each answer made here that came after someone else's, until the
     /// person has seen that.
     lost: HashMap<String, Sending>,
+    /// The exchange each message sent made, by the message's key.
+    sent: HashMap<String, String>,
     posted: Posted,
     menu: Option<Menu>,
     connection: Connection,
     delivering: bool,
+    retry: Retry,
 }
 
 /// What the feed has said of the server.
@@ -205,10 +226,12 @@ impl<N: Notifier, T: Tray> Account<N, T> {
             problem: None,
             exchanges: HashMap::new(),
             lost: HashMap::new(),
+            sent: HashMap::new(),
             posted: Posted::default(),
             menu: None,
             connection: Connection::default(),
             delivering: false,
+            retry: Retry::default(),
         };
         let kept = match &account.keyring {
             Some(keyring) => keyring.load().await,
@@ -257,6 +280,18 @@ impl<N: Notifier, T: Tray> Account<N, T> {
             } => self.reply(exchange, Sending { choice, text }, Origin::Window),
             Command::Mark { exchanges, read } => self.mark(exchanges, read),
             Command::Withdraw(exchange) => self.withdraw(&exchange).await,
+            Command::Write {
+                message,
+                instead_of,
+            } => {
+                if let Some(key) = instead_of {
+                    self.outbox.drop_message(&key);
+                }
+                self.outbox.put(Queued::Message(message));
+                self.deliver();
+            }
+            Command::Rewrite(message) => self.outbox.rewrite(message),
+            Command::Drop(key) => self.outbox.drop_message(&key),
             Command::End(exchange) => {
                 self.outbox.put(Queued::End { exchange });
                 self.deliver();
@@ -428,15 +463,22 @@ impl<N: Notifier, T: Tray> Account<N, T> {
     }
 
     /// Keeps `exchange` in place of the copy of it, unless the copy is of
-    /// a later revision. `GET /exchanges/{id}` and a reply's answer give
-    /// no read state, so the copy's is kept.
-    fn keep(&mut self, mut exchange: Exchange) {
+    /// a later revision. The feed gives the read state whenever there is
+    /// one, so an exchange without it has none, such as a question of
+    /// this person's that asks again after it was answered.
+    fn keep(&mut self, exchange: Exchange) {
         let kept = self.exchanges.get(&exchange.id);
-        let later = kept.is_none_or(|kept| exchange.supersedes(kept));
-        exchange.read = exchange.read.or(kept.and_then(|kept| kept.read));
-        if later {
+        if kept.is_none_or(|kept| exchange.supersedes(kept)) {
             self.exchanges.insert(exchange.id.clone(), exchange);
         }
+    }
+
+    /// Keeps `exchange` as the server answered a request about it, which
+    /// says nothing of the read state, so the copy's is kept.
+    fn keep_answer(&mut self, mut exchange: Exchange) {
+        let kept = self.exchanges.get(&exchange.id);
+        exchange.read = exchange.read.or(kept.and_then(|kept| kept.read));
+        self.keep(exchange);
     }
 }
 

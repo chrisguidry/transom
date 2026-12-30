@@ -1,9 +1,6 @@
 package sh.transom.exchange
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,28 +9,18 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.input.TextFieldLineLimits
-import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
@@ -47,9 +34,12 @@ import sh.transom.theme.ButtonKind
 import sh.transom.theme.DarkPalette
 import sh.transom.theme.LightPalette
 import sh.transom.theme.MetaText
+import sh.transom.theme.TextBox
 
-/** A reply as the exchange shows it: who, when, the chosen choice's label, and the text. */
-class ShownReply(val by: String, val time: String, val choice: String?, val text: String?)
+/**
+ * A reply as the exchange shows it: who, when, the chosen choice's label, and the text, rendered.
+ */
+class ShownReply(val by: String, val time: String, val choice: String?, val text: List<Block>)
 
 /**
  * The reply, as the web's `.reply`: a rule of the accent beside who replied and when, the choice in
@@ -69,7 +59,7 @@ fun ReplySection(reply: ShownReply, modifier: Modifier = Modifier) {
                     lineHeight = BodyLineHeight,
                 )
             }
-            reply.text?.let { Text(it, lineHeight = BodyLineHeight) }
+            MarkdownBlocks(reply.text, picture = {})
         }
     }
 }
@@ -150,7 +140,7 @@ fun AnswerForm(
         }
         val prompt = message.prompt?.takeIf { it.isNotEmpty() } ?: stringResource(R.string.prompt)
         Text(prompt, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        ReplyBox(typed, prompt)
+        TextBox(typed, prompt)
         // Any message takes free text, so Reply is always here to send it with no choice. Beside
         // choices it is quiet, so the choices stay the main buttons.
         ActionButton(
@@ -179,30 +169,5 @@ private fun Description(choice: Choice, markdown: Markdown) {
         listOf(Block.Paragraph(labelled)) + blocks.drop(if (first == null) 0 else 1),
         picture = {},
         spacing = 8.dp,
-    )
-}
-
-/** The web's `textarea`: three lines tall, ruled, with the accent's outline while focused. */
-@Composable
-private fun ReplyBox(typed: TextFieldState, label: String) {
-    val interaction = remember { MutableInteractionSource() }
-    val focused by interaction.collectIsFocusedAsState()
-    val colors = MaterialTheme.colorScheme
-    BasicTextField(
-        state = typed,
-        modifier =
-            Modifier.fillMaxWidth()
-                .semantics { contentDescription = label }
-                .border(
-                    if (focused) 2.dp else 1.dp,
-                    if (focused) colors.primary else colors.outline,
-                    RoundedCornerShape(4.dp),
-                )
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-        textStyle =
-            TextStyle(color = colors.onSurface, fontSize = 16.sp, lineHeight = BodyLineHeight),
-        cursorBrush = SolidColor(colors.primary),
-        lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 3),
-        interactionSource = interaction,
     )
 }

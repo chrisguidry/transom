@@ -29,13 +29,16 @@ import sh.transom.sync.Store
  * notification clears when its exchange ends anywhere, is read on any device, or is gone.
  *
  * What was posted is kept in the database, so a notification posted again after the process or the
- * phone restarts makes no second sound. Android also makes none for a notification updated in
- * place, since each is posted to alert only once, except for an urgent exchange's repeat, which
- * alerts again.
+ * phone restarts, or after it cleared, makes no second sound. Android also makes none for a
+ * notification updated in place, since each is posted to alert only once, except for an urgent
+ * exchange's repeat, which alerts again.
  *
  * An ongoing exchange's revisions sound only when the server says one does, by a higher `alerted`
  * than the revision the phone last sounded for. Every other revision, and the exchange's end,
  * redraws its notification only while Android shows it.
+ *
+ * Someone else's answer to what this person sent sounds as an arrival does, once for each answer,
+ * and has no notification while the person is [watching] for it.
  *
  * Each notification is tagged with its exchange's id, except that a message replacing an earlier
  * one with the same key, while Android still shows the earlier one, takes over its tag, so the
@@ -62,6 +65,12 @@ class Notifier(
     /** The tag each exchange this process posted is shown under. */
     private val tags = mutableMapOf<String, String>()
     private val answering = mutableSetOf<String>()
+
+    /**
+     * The exchange open on screen, if one is, whose answer the person sees as it comes: it is read
+     * at once, so it has no notification.
+     */
+    @Volatile var watching: String? = null
     private val lock = Mutex()
 
     /** Keeps the notifications current with the copy until cancelled. */
@@ -100,7 +109,7 @@ class Notifier(
         val entry = store.exchange(id).first() ?: return
         val choice = entry.exchange.message.choices.find { chose && it.label == said }
         val row = lock.withLock {
-            val row = (notified.find(id) ?: Notified(id)).copy(answer = said)
+            val row = (notified.find(id) ?: Notified(id)).copy(answer = said, cleared = false)
             notified.put(row)
             answering += id
             row
@@ -150,39 +159,52 @@ class Notifier(
     @SuppressLint("MissingPermission")
     private suspend fun CoroutineScope.update(inbox: Inbox) = lock.withLock {
         val now = clock()
-        val since = Instant.ofEpochMilli(notified.since(now.toEpochMilli()))
-        val rows = notified.all().associateBy { it.exchange }
+        val (since, answers) =
+            notified.since(now.toEpochMilli()).toList().map(Instant::ofEpochMilli)
+        val kept = notified.all().associateBy { it.exchange }
+        val rows = kept.filterValues { !it.cleared }
         // An exchange that a later one in the copy replaces hands its notification to that one.
         val replaced = inbox.entries.mapNotNullTo(HashSet()) { it.exchange.replaces }
-        val wanted =
+        val shows =
             inbox.entries
                 .filter { it.exchange.id !in replaced }
                 .mapNotNull { entry ->
                     val id = entry.exchange.id
-                    entry.shown(name, since, rows[id], now)?.let { id to it }
+                    entry.shown(name, since, answers, rows[id], now)?.let { id to it }
                 }
                 .toMap()
+        val watched = shows.filter { (id, shown) -> shown is Shown.Answered && id == watching }
+        val wanted = shows - watched.keys
         for ((id, shown) in wanted - answering) {
             val exchange = shown.entry.exchange
             val row = rows[id]
+            // What the phone sounded for, though the notification may have cleared since.
+            val heard = kept[id]
+            val answered = shown.heard().answered
             val takeover = if (row == null) takenOver(shown.entry, rows) else null
             val tag = row?.posted ?: takeover ?: id
-            val repeated = row != null && shown is Shown.Asking && exchange.repeats > row.repeats
-            val sounding = row != null && exchange.alerted > row.alerted
+            val repeated =
+                heard != null && shown is Shown.Asking && exchange.repeats > heard.repeats
+            // This person's own updates never sound, and each answer to them does.
+            val sounding =
+                heard != null &&
+                    if (answered == null) exchange.alerted > heard.alerted
+                    else answered != heard.answered
             val revised = row != null && exchange.revision > row.revision
             if (posted[id] != shown && redraws(id, row, tag, sounding || repeated)) {
                 // A notification posted before is posted again without a sound, whether this
-                // process updates it in place or posts it again after a restart. A revision that
-                // sounds alerts again, as a repeat does.
+                // process updates it in place, or posts it again after a restart, or after the
+                // person read the exchange and marked it unread. A revision that sounds alerts
+                // again, as a repeat does.
                 val alert =
                     when {
                         repeated || sounding -> Alert.AGAIN
                         takeover != null && exchange.message.urgency <= Urgency.LOW -> Alert.QUIET
                         takeover != null -> Alert.AGAIN
-                        row != null -> Alert.QUIET
+                        heard != null -> Alert.QUIET
                         // The sound was made before notifying began, though the exchange changed
-                        // since.
-                        exchange.alertedAt.isBefore(since) -> Alert.QUIET
+                        // since. An answer from before then has no notification.
+                        answered == null && exchange.alertedAt.isBefore(since) -> Alert.QUIET
                         else -> Alert.ONCE
                     }
                 val notification = posting.notification(shown, alert, now)
@@ -195,8 +217,9 @@ class Notifier(
                 tags[id] = tag
             }
             if (row == null || repeated || sounding || revised) {
-                val kept = Notified(id, row?.answer, tag.takeIf { it != id }, exchange.repeats)
-                notified.put(kept.copy(alerted = exchange.alerted, revision = exchange.revision))
+                notified.put(
+                    shown.heard().copy(answer = row?.answer, tag = tag.takeIf { it != id }),
+                )
             }
         }
         val held = inbox.entries.filter { it.awaitsItsReplacement(replaced) }.map { it.exchange.id }
@@ -205,13 +228,17 @@ class Notifier(
             val tag = rows[id]?.posted ?: tags.getValue(id)
             posted.remove(id)
             tags.remove(id)
-            notified.drop(id)
+            rows[id]?.let { notified.put(it.copy(answer = null, tag = null, cleared = true)) }
             posting.images.forget(id)
             // A notification that a replacement took over stays, under the replacement.
             if (tag in showing) continue
             manager.cancel(tag, ID)
             launch { clear(tag) }
         }
+        // An answer the person watched come is one they have heard of.
+        watched.values.forEach { notified.put(it.heard().copy(cleared = true)) }
+        val gone = kept.keys - inbox.entries.mapTo(HashSet()) { it.exchange.id } - answering
+        gone.forEach { notified.drop(it) }
     }
 
     /**

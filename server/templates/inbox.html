@@ -5,7 +5,10 @@
   {# Marking many read sends an event for each, so the list waits for a
      pause in the events before it loads itself again. #}
   <section id="inbox" hx-get="/@{{ name }}/exchanges" hx-trigger="sse:exchange delay:200ms, sse:gone delay:200ms" hx-select="#inbox" hx-swap="outerHTML">
-    <h1>@{{ name }}</h1>
+    <div class="page-head">
+      <h1>@{{ name }}</h1>
+      <a id="new-message" class="button" href="/new{% if name != reader %}?to=@{{ name }}{% endif %}">New message</a>
+    </div>
     {% if inbox.is_empty() %}
     <p class="muted">Nothing here yet. Messages sent to @{{ name }} show up here.</p>
     {% else if inbox.caught_up() %}

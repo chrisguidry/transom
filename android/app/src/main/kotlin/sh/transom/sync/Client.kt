@@ -1,12 +1,14 @@
 package sh.transom.sync
 
+import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.HttpUrl
@@ -27,10 +29,10 @@ import sh.transom.exchange.TransomJson
  * transom's HTTP API as one person, with a bearer token: an issuer's access token, or the session
  * token the app gets when it signs in.
  *
- * Each call throws [java.io.IOException] when the server cannot be reached, [SignedOut] when the
- * server has ended the session, and [Refused] when it answers with any other failure. [signedOut]
- * hears of each [SignedOut] with its code before the call throws it, so whichever request learns
- * first that the session is over can sign the app out.
+ * Each call throws [IOException] when the server cannot be reached, [SignedOut] when the server has
+ * ended the session, and [Refused] when it answers with any other failure. [signedOut] hears of
+ * each [SignedOut] with its code before the call throws it, so whichever request learns first that
+ * the session is over can sign the app out.
  */
 class Client(
     server: String,
@@ -47,12 +49,11 @@ class Client(
         filters.read?.let { url.addQueryParameter("read", it.toString()) }
         filters.question?.let { url.addQueryParameter("question", it.toString()) }
         filters.limit?.let { url.addQueryParameter("limit", it.toString()) }
-        return TransomJson.decodeFromString<Listed>(send(request(url.build()))).exchanges
+        return receive<Listed>(request(url.build())).exchanges
     }
 
     /** The whole exchange [id], as this person sees it. */
-    suspend fun exchange(id: String): Exchange =
-        TransomJson.decodeFromString(send(request(url("exchanges", id))))
+    suspend fun exchange(id: String): Exchange = receive(request(url("exchanges", id)))
 
     /**
      * Replies to exchange [id] with [choice], a choice's key or label, and [text], at least one of
@@ -69,7 +70,7 @@ class Client(
         val body = TransomJson.encodeToString(ReplyBody(choice, text, revision)).toRequestBody(JSON)
         val request = request(url("exchanges", id, "reply")).put(body)
         return try {
-            Replied.Accepted(TransomJson.decodeFromString(send(request)))
+            Replied.Accepted(receive(request))
         } catch (refused: Refused) {
             // A reply to a revision refused with no reply that won is one that a later revision
             // replaced, as an update that changes the choices does.
@@ -87,22 +88,22 @@ class Client(
      * `null` when it had ended already, whoever ended it.
      */
     suspend fun end(id: String): Exchange? {
-        val answer = send(request(url("exchanges", id, "end")).post(ByteArray(0).toRequestBody()))
         // The exchange has an id, and the answer for one that had ended already has none.
-        val ended = TransomJson.parseToJsonElement(answer).jsonObject
+        val ended: JsonObject =
+            receive(request(url("exchanges", id, "end")).post(ByteArray(0).toRequestBody()))
         return if ("id" in ended) TransomJson.decodeFromJsonElement(Exchange.serializer(), ended)
         else null
     }
 
     /** Takes back the message of exchange [id], which only its sender may do while it is open. */
     suspend fun withdraw(id: String): Exchange =
-        TransomJson.decodeFromString(send(request(url("exchanges", id, "message")).delete()))
+        receive(request(url("exchanges", id, "message")).delete())
 
     /** Marks exchange [id] [read] or unread for [name], this person, and returns the new state. */
     suspend fun mark(id: String, name: String, read: Boolean): Boolean {
         val url = request(url("exchanges", id, "@$name"))
         val request = if (read) url.put(ByteArray(0).toRequestBody()) else url.delete()
-        return TransomJson.decodeFromString<ReadState>(send(request)).read
+        return receive<ReadState>(request).read
     }
 
     /**
@@ -111,8 +112,7 @@ class Client(
      */
     suspend fun markRead(name: String, ids: List<String>): List<String> {
         val body = TransomJson.encodeToString(Marking(ids)).toRequestBody(JSON)
-        return TransomJson.decodeFromString<Marked>(send(request(url("@$name", "read")).post(body)))
-            .read
+        return receive<Marked>(request(url("@$name", "read")).post(body)).read
     }
 
     /**
@@ -175,6 +175,20 @@ class Client(
 
     internal fun request(url: HttpUrl): Request.Builder =
         Request.Builder().url(url).header("Authorization", "Bearer $token")
+
+    /**
+     * Sends [request] and reads the JSON of a success, or throws the [failure]. A success that is
+     * not what transom answers came from something in front of it, such as a network's sign-in
+     * page, so the server was not reached.
+     */
+    internal suspend inline fun <reified T> receive(request: Request.Builder): T {
+        val answer = send(request)
+        return try {
+            TransomJson.decodeFromString<T>(answer)
+        } catch (other: SerializationException) {
+            throw IOException("what answered is not transom", other)
+        }
+    }
 
     /** Sends [request] and returns the body of a success, or throws the [failure]. */
     internal suspend fun send(request: Request.Builder): String =

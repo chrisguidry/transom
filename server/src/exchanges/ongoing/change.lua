@@ -6,7 +6,8 @@
 -- Answers `{outcome, items...}`: `created`, `updated`, or `ended`, with the
 -- announcements it queued; `ignored` for a send that belongs to an earlier
 -- episode; `renewed` for a lease that a later send moved; and `stale` when
--- the exchange is not what the caller read, so it reads again.
+-- the exchange is not what the caller read, or an earlier send had the
+-- same idempotency key, so it reads again.
 
 local prefix, mode, id = ARGV[1], ARGV[2], ARGV[3]
 local expected = ARGV[4]
@@ -20,6 +21,7 @@ local index = ARGV[15]
 local sender, recipient = ARGV[16], ARGV[17]
 local opening, keyed, repeats_after = ARGV[18], ARGV[19], ARGV[20]
 local attaching = ARGV[21] == '1'
+local once, once_kept = ARGV[22], ARGV[23]
 local URGENT = 4
 
 local exchange = prefix .. 'exchange:' .. id
@@ -77,9 +79,20 @@ local function attach()
     end
     local attachments = prefix .. 'attachments:' .. id
     redis.call('DEL', attachments)
-    for i = 22, #ARGV, 2 do
+    for i = 24, #ARGV, 2 do
         redis.call('HSET', attachments, ARGV[i], ARGV[i + 1])
     end
+end
+
+-- Records what this send did under its idempotency key.
+local function did(kind)
+    if once ~= '' then
+        redis.call('SET', prefix .. once, kind .. ':' .. id, 'PX', once_kept)
+    end
+end
+
+if once ~= '' and redis.call('EXISTS', prefix .. once) == 1 then
+    return {'stale'}
 end
 
 if mode == 'start' then
@@ -94,6 +107,7 @@ if mode == 'start' then
         end
         local last = redis.call('HGET', prefix .. index, 'last_ended_started')
         if started ~= '' and last and tonumber(started) <= tonumber(last) then
+            did('ignored')
             return {'ignored'}
         end
     end
@@ -135,6 +149,7 @@ if mode == 'start' then
         table.insert(items, 1, announce(id, 1, 'held'))
     end
     publish(opening)
+    did('started')
     return {'created', unpack(items)}
 end
 
@@ -155,6 +170,7 @@ if mode ~= 'deadline' then
         return {'stale'}
     end
     if started ~= '' and tonumber(started) < tonumber(field('started')) then
+        did('ignored')
         return {'ignored'}
     end
 end
@@ -176,8 +192,11 @@ if mode == 'update' then
     end
     -- A question asks again at each revision, so a silence that ran out
     -- can be renewed.
+    local unread_answer = false
     if question then
-        redis.call('HDEL', exchange, 'reply', 'reply_revision')
+        unread_answer = field('news')
+            and redis.call('SISMEMBER', prefix .. 'read:' .. sender, id) == 0
+        redis.call('HDEL', exchange, 'reply', 'reply_revision', 'news')
     end
     local kind = 'quiet'
     if urgency > tonumber(field('sounded_urgency') or '0') then
@@ -196,6 +215,10 @@ if mode == 'update' then
     end
     local item = announce(id, revision, kind)
     publish(state)
+    did('updated')
+    if unread_answer then
+        return {'updated', item, announce(id, revision, 'unanswered')}
+    end
     return {'updated', item}
 end
 
@@ -212,4 +235,5 @@ if index ~= '' then
 end
 local item = announce(id, revision, 'end')
 publish('ended')
+did('ended')
 return {'ended', item}

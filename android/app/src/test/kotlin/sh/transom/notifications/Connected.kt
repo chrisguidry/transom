@@ -55,6 +55,12 @@ class Connected : ExternalResource() {
     }
 }
 
+/** Broadcasts [action], such as that the phone booted, to the app's [BootReceiver]. */
+fun boot(action: String) {
+    app.sendBroadcast(Intent(action).setClass(app, BootReceiver::class.java))
+    shadowOf(Looper.getMainLooper()).idle()
+}
+
 /**
  * Waits up to ten seconds for [condition], running what the main thread has queued before each
  * look, as a notification posted or a broadcast sent is.

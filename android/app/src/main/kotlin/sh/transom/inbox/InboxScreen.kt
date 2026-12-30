@@ -43,9 +43,13 @@ import sh.transom.R
 import sh.transom.pictures.Pictures
 import sh.transom.sync.Inbox
 import sh.transom.sync.Listing
+import sh.transom.theme.ActionButton
 import sh.transom.theme.BodyLineHeight
 import sh.transom.theme.PageHeading
 import sh.transom.theme.SectionLabel
+import sh.transom.writing.Unsent
+import sh.transom.writing.UnsentActions
+import sh.transom.writing.unsentSection
 
 /** What the inbox does with what the person taps or swipes. */
 class InboxActions(
@@ -57,22 +61,27 @@ class InboxActions(
     val onUnread: (List<String>) -> Unit,
     /** Answers an exchange by its id with a choice's key. */
     val onAnswer: (String, String) -> Unit,
+    /** Opens a new message. */
+    val onWrite: () -> Unit = {},
+    val unsent: UnsentActions = UnsentActions(),
 )
 
 /**
- * [name]'s [inbox], as the web's: headed with the `@name`, then what waits on this person, the
- * situations still going on, what they have not read, under Mark all read, and everything earlier,
- * each newest first, and the older rows behind "Show older". [inbox] is `null` until the phone's
- * copy is first read. [pictures] draws each row's picture. Marking read, by a swipe or by Mark all
- * read, offers Undo for six seconds.
+ * [name]'s [inbox], as the web's: headed with the `@name` and New message, then the messages they
+ * wrote on this phone that are [unsent], then what waits on this person, the situations still going
+ * on, what they have not read, under Mark all read, and everything earlier, each newest first, and
+ * the older rows behind "Show older". [inbox] is `null` until the phone's copy is first read.
+ * [pictures] draws each row's picture. Marking read, by a swipe or by Mark all read, offers Undo
+ * for six seconds.
  */
 @Composable
-fun InboxScreen(
+internal fun InboxScreen(
     name: String,
     inbox: Inbox?,
     pictures: Pictures,
     actions: InboxActions,
     modifier: Modifier = Modifier,
+    unsent: List<Unsent> = emptyList(),
 ) {
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -100,10 +109,12 @@ fun InboxScreen(
                 },
                 actions.onUnread,
                 actions.onAnswer,
+                actions.onWrite,
+                actions.unsent,
             )
         }
     Box(modifier) {
-        Sections(name, inbox, pictures, undoable, Modifier.fillMaxSize())
+        Sections(name, inbox, unsent, pictures, undoable, Modifier.fillMaxSize())
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
     }
 }
@@ -114,10 +125,12 @@ private val UNDO = 6.seconds
 private fun Sections(
     name: String,
     inbox: Inbox?,
+    unsent: List<Unsent>,
     pictures: Pictures,
     actions: InboxActions,
     modifier: Modifier,
 ) {
+    val notSent = stringResource(R.string.unsent, unsent.size)
     val waiting = stringResource(R.string.inbox_waiting, inbox?.waiting?.size ?: 0)
     val unread = stringResource(R.string.inbox_unread_count, inbox?.unread?.size ?: 0)
     val earlier = stringResource(R.string.inbox_earlier)
@@ -138,12 +151,21 @@ private fun Sections(
             inbox?.older?.size ?: 0,
         )
     LazyColumn(modifier, contentPadding = PaddingValues(horizontal = 20.dp, vertical = 24.dp)) {
-        item { PageHeading(stringResource(R.string.who, name), Modifier.padding(top = 4.dp)) }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                PageHeading(
+                    stringResource(R.string.who, name),
+                    Modifier.weight(1f).padding(top = 4.dp),
+                )
+                ActionButton(stringResource(R.string.new_message), actions.onWrite)
+            }
+        }
         // The copy is read once the screen is first drawn, and until then the screen shows
         // nothing rather than saying, for a moment, that the inbox is empty.
         val shown = inbox ?: return@LazyColumn
         val note =
             when {
+                unsent.isNotEmpty() -> null
                 shown.isEmpty -> empty
                 // Caught up means nothing at all is unread, the situations going on included.
                 shown.waiting.isEmpty() &&
@@ -152,6 +174,7 @@ private fun Sections(
                 else -> null
             }
         note?.let { item { Note(it) } }
+        unsentSection(notSent, unsent, pictures, actions.unsent)
         section(waiting, shown.waiting.map { Listing(listOf(it)) }) {
             InboxRow(it, name, waiting = true, pictures, shown, actions)
         }

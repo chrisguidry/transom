@@ -35,7 +35,8 @@ class Sync(
      * this person left, or one the server deleted for its age.
      */
     suspend fun refresh() {
-        copies.replace(client.exchanges(name))
+        val known = copies.ids()
+        copies.replace(client.exchanges(name), known)
     }
 
     /**

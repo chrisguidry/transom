@@ -130,6 +130,25 @@ impl Party {
             name,
         }
     }
+
+    /// The party that an identity's own JSON, `described`, is of.
+    pub(super) fn described(described: &Value) -> Self {
+        let named = described["display_name"].as_str();
+        let handle = format!("@{}", text(&described["name"]));
+        let name = named.unwrap_or(&handle).to_owned();
+        Self {
+            initials: initials(name.trim_start_matches('@')),
+            named: named.is_some(),
+            picture: described["picture"].as_str().map(same_origin),
+            handle,
+            name,
+        }
+    }
+
+    /// Its handle without the `@`.
+    pub(super) fn bare(&self) -> &str {
+        self.handle.trim_start_matches('@')
+    }
 }
 
 /// The badge a message's disposition puts on the upper right of its

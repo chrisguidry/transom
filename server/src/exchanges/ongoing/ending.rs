@@ -81,6 +81,7 @@ pub(crate) async fn end_as(
             exchange: Some(id),
             issuer,
             via: Via::Http,
+            once: None,
         };
         return Ok(
             match posting::post(app, &sending, fields, Vec::new()).await? {
@@ -121,6 +122,7 @@ async fn by_recipient(app: &App, recipient: &str, id: &str) -> Result<Option<Exc
             actor: recipient,
             index: None,
             attachments: None,
+            once: None,
         };
         if let Outcome::Ended(items) = script::run(app, &change, records::now()).await? {
             outbox::send(app, &items).await?;
@@ -158,6 +160,7 @@ pub(crate) async fn lapse_lease(app: &App, id: &str, now: i64) -> Result<Option<
         actor: "",
         index: None,
         attachments: None,
+        once: None,
     };
     Ok(Some(match script::run(app, &change, now).await? {
         Outcome::Ended(items) => {

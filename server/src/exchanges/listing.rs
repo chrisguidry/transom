@@ -12,7 +12,7 @@ use serde_json::json;
 
 use super::records::{self, Exchange, Found, State as ExchangeState};
 use super::waiting;
-use super::{is_recipient, view};
+use super::{has_read_state, view};
 use crate::app::{App, Failure};
 use crate::identities::records::{self as identities, Identity, Kind};
 use crate::identities::{Resolved, caller, resolve};
@@ -155,7 +155,7 @@ async fn listed(
             && ended_after.is_none_or(|after| ended_at(&exchange).is_none_or(|at| at > after));
         if wanted {
             let mut view = view(app, &exchange, viewer).await?;
-            if is_recipient(app, &exchange, viewer).await? {
+            if has_read_state(app, &exchange, viewer).await? {
                 view["read"] = json!(is_read);
             }
             exchanges.push(view);

@@ -9,13 +9,14 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use jiff::Timestamp;
-use jiff::tz::TimeZone;
 
-use super::{Drawn, Entry, Listing, Row};
+use super::{Drawn, Listing, Row};
 use crate::account::Command;
-use crate::exchange::describe;
-use crate::pictures::widgets::avatar;
 use crate::window::{self, Shell};
+use crate::writing;
+use widgets::row;
+
+mod widgets;
 
 /// Builds the page, and returns it with the way to draw it again from
 /// the account's snapshot.
@@ -57,8 +58,17 @@ fn build_page(shell: &Rc<Shell>) -> (adw::NavigationPage, impl Fn(&Rc<Shell>) + 
         .menu_model(&menu)
         .tooltip_text("Menu")
         .build();
+    let write = gtk::Button::builder()
+        .icon_name("document-edit-symbolic")
+        .tooltip_text("New message")
+        .build();
+    write.connect_clicked({
+        let shell = shell.clone();
+        move |_| shell.open_writing(writing::screen::Start::Blank)
+    });
     header.pack_end(&more);
     header.pack_end(&bell);
+    header.pack_end(&write);
     actions(shell);
     bell.connect_clicked({
         let shell = shell.clone();
@@ -154,15 +164,19 @@ fn draw(shell: &Rc<Shell>, content: &gtk::Box, drawn: &Drawn, expanded: &Expande
         content.append(&offline);
     }
     content.append(&window::text(me, &["h1"]));
+    if !drawn.unsent.is_empty() {
+        content.append(&heading(&format!("NOT SENT · {}", drawn.unsent.len())));
+        content.append(&writing::widgets::unsent(shell, &drawn.unsent));
+    }
     if !drawn.loaded {
         return;
     }
-    if inbox.is_empty() {
+    if inbox.is_empty() && drawn.unsent.is_empty() {
         content.append(&window::text(
             &format!("Nothing here yet. Messages sent to {me} show up here."),
             &["muted"],
         ));
-    } else if let Some(caught_up) = inbox.caught_up() {
+    } else if let Some(caught_up) = inbox.caught_up().filter(|_| drawn.unsent.is_empty()) {
         content.append(&window::text(&caught_up, &["muted"]));
     }
     if !inbox.waiting.is_empty() {
@@ -351,137 +365,4 @@ fn open_on_activate<'a>(
             opening.open_exchange(id, false);
         }
     });
-}
-
-/// A row: the picture, then the title with its time, the first line of
-/// the body, and who it is from. Its answers sit under it, and Mark read
-/// beside it.
-fn row(
-    shell: &Rc<Shell>,
-    me: &str,
-    listing: &Listing,
-    full: bool,
-    now: Timestamp,
-) -> gtk::ListBoxRow {
-    let entry: &Entry = listing.entry();
-    let exchange = &entry.exchange;
-    let unread = entry.read == Some(false);
-    let card = gtk::Box::builder().spacing(12).build();
-    card.add_css_class("entry-row");
-    card.add_css_class(if full { "full" } else { "read" });
-    let sender = if exchange.from == me {
-        exchange.to_name.as_deref().unwrap_or(&exchange.to)
-    } else {
-        exchange.sender()
-    };
-    let picture = if exchange.from == me {
-        exchange.to_picture.as_deref()
-    } else {
-        exchange.from_picture.as_deref()
-    };
-    card.append(&avatar(
-        shell,
-        sender,
-        picture,
-        if full { 40 } else { 32 },
-        Some(exchange.disposition()),
-    ));
-    card.append(&words(listing, me, full, now));
-
-    if unread {
-        let mark = window::button("Mark read", &["quiet", "mark-read"]);
-        mark.set_valign(gtk::Align::Center);
-        let (marking, ids) = (shell.clone(), listing.ids());
-        mark.connect_clicked(move |_| mark_read(&marking, &ids));
-        card.append(&mark);
-    }
-
-    let whole = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .build();
-    whole.append(&card);
-    let choices = entry.row_choices(me);
-    if full && !choices.is_empty() {
-        let answers = gtk::Box::builder().spacing(8).build();
-        answers.add_css_class("row-choices");
-        for choice in choices {
-            let answer = window::button(&choice.label, &[]);
-            let (answering, id, key) =
-                (shell.clone(), exchange.id.clone(), choice.key().to_owned());
-            answer.connect_clicked(move |_| {
-                answering.send(Command::Reply {
-                    exchange: id.clone(),
-                    choice: Some(key.clone()),
-                    text: None,
-                });
-            });
-            answers.append(&answer);
-        }
-        whole.append(&answers);
-    }
-    gtk::ListBoxRow::builder().child(&whole).build()
-}
-
-/// A row's words: the title with its time, the first line of the body
-/// when the row is `full`, and who it is from and where it stands. An
-/// ongoing situation that rose to urgent has a tag that says so.
-fn words(listing: &Listing, me: &str, full: bool, now: Timestamp) -> gtk::Box {
-    let entry = listing.entry();
-    let exchange = &entry.exchange;
-    let text = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .hexpand(true)
-        .build();
-    let line = gtk::Box::builder().spacing(8).build();
-    if entry.read == Some(false) {
-        let dot = gtk::Box::builder().valign(gtk::Align::Center).build();
-        dot.add_css_class("unread-dot");
-        dot.set_tooltip_text(Some("Unread"));
-        line.append(&dot);
-    }
-    if exchange.rose_to_urgent().is_some() {
-        line.append(&window::tag("URGENT", "urgent-tag"));
-    }
-    let summary = gtk::Label::builder()
-        .label(describe::title(exchange))
-        .xalign(0.0)
-        .hexpand(true)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .build();
-    summary.add_css_class("summary");
-    line.append(&summary);
-    let zone = TimeZone::system();
-    let updated = exchange.updated();
-    let when = gtk::Label::new(Some(&describe::ago(updated, now, &zone)));
-    when.add_css_class("when");
-    when.set_tooltip_text(Some(&describe::in_full(updated, &zone)));
-    line.append(&when);
-    text.append(&line);
-    let excerpt = describe::excerpt(exchange);
-    if full && !excerpt.is_empty() {
-        let excerpt = gtk::Label::builder()
-            .label(excerpt)
-            .xalign(0.0)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .build();
-        excerpt.add_css_class("excerpt");
-        text.append(&excerpt);
-    }
-    let meta = gtk::Label::builder()
-        .label(describe::row_meta(entry, me, now, &zone, listing.episodes))
-        .xalign(0.0)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .build();
-    meta.add_css_class("meta");
-    if entry.sending.is_some() {
-        meta.add_css_class("unsent");
-    }
-    if entry.lost.is_some() {
-        meta.add_css_class("lost");
-    }
-    if describe::unreported(exchange) {
-        meta.add_css_class("unreported");
-    }
-    text.append(&meta);
-    text
 }

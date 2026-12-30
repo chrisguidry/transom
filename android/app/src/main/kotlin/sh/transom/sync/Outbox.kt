@@ -1,16 +1,50 @@
 package sh.transom.sync
 
 import java.io.IOException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import sh.transom.writing.QueuedMessage
+import sh.transom.writing.newKey
+import sh.transom.writing.write
 
 /**
- * Replies, ends, and read marks this person made on the phone, kept until the server has them. Each
- * is applied to the [store]'s inbox the moment it is queued, and [wake] asks for [deliver] to run
- * once the phone is online. A reply the server did not use, because someone else's came first, is
- * kept after it is sent, until the person has seen that it was not used.
+ * Messages, replies, ends, and read marks this person made on the phone, kept until the server has
+ * them. Each is applied to the [store]'s inbox the moment it is queued, and [wake] asks for
+ * [deliver] to run once the phone is online. A reply the server did not use, because someone else's
+ * came first, is kept after it is sent, until the person has seen that it was not used, and a
+ * message the server refused is kept until the person changes it or drops it.
  */
 class Outbox(private val store: Store, private val wake: () -> Unit) {
     private val queue = store.database.queue()
     private val lost = store.database.lost()
+    private val messages = store.database.unsent()
+    private val delivering = Mutex()
+
+    /**
+     * Queues a message to [recipient], a name without its `@`, that says [text], and [asks] for an
+     * answer or just tells, and returns the [key] it is sent and kept under. Queueing it again
+     * under the same key queues nothing. It takes the place of the refused message with the key
+     * [instead], when it is that one changed.
+     */
+    suspend fun write(
+        recipient: String,
+        text: String,
+        asks: Boolean,
+        key: String = newKey(),
+        instead: String? = null,
+    ): String {
+        messages.queue(QueuedMessage.written(recipient, text, asks, key), instead)
+        wake()
+        return key
+    }
+
+    /**
+     * Drops the message with [key]: one the server refused, one a try to send failed for, or one
+     * whose exchange has opened.
+     */
+    suspend fun drop(key: String) {
+        messages.drop(key)
+    }
 
     /**
      * Queues a reply to exchange [id]: [choice], a choice's key, and [text], at least one of them.
@@ -50,16 +84,27 @@ class Outbox(private val store: Store, private val wake: () -> Unit) {
         wake()
     }
 
+    /** Whether anything is queued to send. */
+    suspend fun waits(): Boolean =
+        listOf(queue.replies(), queue.ends(), queue.reads(), messages.waiting()).any {
+            it.isNotEmpty()
+        }
+
     /**
      * Sends everything queued as [name], with [client], and settles each on the server's answer.
      * Returns `false` when something has to be sent again later, because the server could not be
      * reached or failed for now. Sending a reply twice is safe, since the server takes the same
      * reply from the same person again, and so is sending an end twice, since the server answers an
-     * end of an exchange that ended with the exchange as it is. When the server has ended the
-     * session, it throws [SignedOut] and leaves everything queued: signing out decides what becomes
-     * of the queue.
+     * end of an exchange that ended with the exchange as it is, and so is sending a message twice,
+     * since the server makes one exchange of each key. When the server has ended the session, it
+     * throws [SignedOut] and leaves everything queued: signing out decides what becomes of the
+     * queue.
+     *
+     * One delivery runs at a time, and one asked for meanwhile waits for it, then sends what is
+     * left. After a message that has to be sent again, the later ones to the same recipient wait
+     * for it, so they arrive in the order the person wrote them.
      */
-    suspend fun deliver(client: Client, name: String): Boolean {
+    suspend fun deliver(client: Client, name: String): Boolean = delivering.withLock {
         var delivered = true
         for (reply in queue.replies()) {
             delivered =
@@ -74,6 +119,13 @@ class Outbox(private val store: Store, private val wake: () -> Unit) {
                     store.database.copies().save(ended, name)
                 } && delivered
         }
+        val held = mutableSetOf<String>()
+        for (message in messages.waiting()) {
+            // The person may have dropped it while the ones before it were sent.
+            if (message.recipient in held || messages.find(message.key) == null) continue
+            if (!write(client, name, message)) held += message.recipient
+        }
+        delivered = held.isEmpty() && delivered
         // Every exchange marked read goes in one request, however many there are, as after Mark all
         // read, and the server wakes each of this person's devices once for all of them. Marking
         // one unread has a request of its own.
@@ -92,8 +144,29 @@ class Outbox(private val store: Store, private val wake: () -> Unit) {
                     store.database.copies().setRead(mark.exchange, false)
                 } && delivered
         }
-        return delivered
+        delivered
     }
+
+    /**
+     * Sends [message], copies the exchange it made, and keeps which one that is for the message's
+     * screen. One the server refuses for good stays, with the server's reason. A 410 is no refusal:
+     * the server took the message once, and its exchange has been deleted since.
+     */
+    private suspend fun write(client: Client, name: String, message: QueuedMessage): Boolean =
+        try {
+            val exchange = client.write(message)
+            store.database.copies().save(exchange, name)
+            messages.sent(message.key, exchange.id)
+            true
+        } catch (_: IOException) {
+            messages.failed(message.key)
+            false
+        } catch (refused: Refused) {
+            if (refused.status == GONE) messages.drop(message.key)
+            else if (refused.transient) messages.failed(message.key)
+            else messages.refuse(message.key, refused.reason)
+            !refused.transient
+        }
 
     /**
      * Copies the server's answer to [reply]: the exchange with it, or, when someone else replied
@@ -141,3 +214,6 @@ class Outbox(private val store: Store, private val wake: () -> Unit) {
  * takes in one statement.
  */
 private const val MOST_READS = 200
+
+/** The status of a message whose key the server knows, and whose exchange it has deleted. */
+private const val GONE = 410

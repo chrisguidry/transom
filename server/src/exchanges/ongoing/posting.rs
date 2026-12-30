@@ -13,6 +13,7 @@ use super::{lease, outbox};
 use crate::app::{App, Failure};
 use crate::exchanges::attachments::{self, Attachment};
 use crate::exchanges::fields::Fields;
+use crate::exchanges::idempotency::{self, Claim, Key};
 use crate::exchanges::message::{Disposition, Message};
 use crate::exchanges::records::{self, Exchange, State};
 use crate::exchanges::{consent, sending, visible};
@@ -34,6 +35,8 @@ pub(crate) struct Sending<'a> {
     /// settings.
     pub(crate) issuer: &'a str,
     pub(crate) via: Via,
+    /// The key under which the send is done at most once.
+    pub(crate) once: Option<&'a Key>,
 }
 
 /// What a send did.
@@ -81,31 +84,37 @@ pub(crate) async fn post(
     fields: Fields,
     attachments: Vec<Attachment>,
 ) -> Result<Posted, Failure> {
-    let now = records::now();
     let situation = fields.situation;
-    check(&situation, fields.ttl, now)?;
     let (attachments, attached) = attachments::check(attachments)?;
     for _ in 0..TRIES {
+        if let Some(key) = sending.once
+            && let Some(earlier) = idempotency::earlier(app, key).await?
+        {
+            return Ok(earlier);
+        }
+        check(&situation, fields.ttl, records::now())?;
         let current = current(app, sending, fields.key.as_deref()).await?;
         let posted = match current {
             Some(exchange) if !exchange.state.is_final() => {
                 change(app, sending, &exchange, &fields, &attachments, &attached).await?
             }
-            Some(_) if situation.is_end() => Some(Posted::NothingToEnd),
+            Some(_) if situation.is_end() => nothing_to_end(app, sending).await?,
             Some(exchange) => {
                 return Err(Failure::new(
                     StatusCode::CONFLICT,
                     format!("the exchange is {}", exchange.state.as_str()),
                 ));
             }
-            None if situation.is_end() && fields.key.is_some() => Some(Posted::NothingToEnd),
+            None if situation.is_end() && fields.key.is_some() => {
+                nothing_to_end(app, sending).await?
+            }
             None if situation.is_end() => {
                 return Err(refused(
                     "an end names the exchange it ends by its key or its URL",
                 ));
             }
             None if !situation.is_ongoing() => {
-                return plain(app, sending, fields, attachments).await;
+                plain(app, sending, fields.clone(), attachments.clone()).await?
             }
             None => start(app, sending, &fields, &attachments, &attached).await?,
         };
@@ -136,13 +145,24 @@ async fn current(
     script::under_key(app, &index).await
 }
 
-/// Sends a message that is not ongoing.
+/// Answers that there was nothing to end, or `None` when another send with
+/// the same idempotency key did something first.
+async fn nothing_to_end(app: &App, sending: &Sending<'_>) -> Result<Option<Posted>, Failure> {
+    let first = match sending.once {
+        Some(key) => idempotency::found_nothing(app, key).await?,
+        None => true,
+    };
+    Ok(first.then_some(Posted::NothingToEnd))
+}
+
+/// Sends a message that is not ongoing, or answers `None` when another
+/// send with the same idempotency key did something first.
 async fn plain(
     app: &App,
     sending: &Sending<'_>,
     fields: Fields,
     attachments: Vec<Attachment>,
-) -> Result<Posted, Failure> {
+) -> Result<Option<Posted>, Failure> {
     if fields.situation.names_any() {
         return Err(refused(
             "end, until, and started need ongoing: true, or an open ongoing exchange \
@@ -153,17 +173,12 @@ async fn plain(
     if lasting_choices(&message) {
         return Err(refused("only an ongoing exchange's choices take for"));
     }
-    let exchange = sending::deliver(
-        app,
-        sending.sender,
-        sending.recipient,
-        message,
-        attachments,
-        sending.issuer,
-        sending.via,
-    )
-    .await?;
-    Ok(Posted::Sent(exchange))
+    let claim = match sending.once {
+        Some(key) => Some(Claim::on(app, key).await?),
+        None => None,
+    };
+    let sent = sending::deliver(app, sending, message, attachments, claim).await?;
+    Ok(sent.map(Posted::Sent))
 }
 
 /// Starts an ongoing exchange, or answers `None` when another send started
@@ -206,6 +221,7 @@ async fn start(
             .as_deref()
             .map(|key| script::index(sender, recipient, key)),
         attachments: Some(attachments),
+        once: sending.once,
     };
     let outcome = script::run(app, &change, now).await?;
     settle(app, sending, &id, outcome).await
@@ -269,6 +285,7 @@ async fn change(
         actor: &sending.sender.id,
         index: None,
         attachments: (!kept).then_some(attachments),
+        once: sending.once,
     };
     let outcome = script::run(app, &change, now).await?;
     settle(app, sending, &exchange.id, outcome).await

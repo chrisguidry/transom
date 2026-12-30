@@ -1,6 +1,9 @@
 //! The web UI: the API's own URLs, served as HTML to a client that prefers
 //! it, with htmx for the actions and the event streams for live updates.
 
+mod answers;
+#[cfg(test)]
+mod answers_tests;
 #[cfg(test)]
 mod devices_tests;
 mod exchange_page;
@@ -21,6 +24,9 @@ pub(crate) mod qr;
 #[cfg(test)]
 mod tests;
 pub(crate) mod version;
+mod writing;
+#[cfg(test)]
+mod writing_tests;
 
 use std::sync::Arc;
 
@@ -84,7 +90,10 @@ pub(crate) async fn pages_layer(request: Request, next: Next) -> Response {
         });
         crate::signin::browser::local(path.as_deref())
     } else {
-        request.uri().path().to_owned()
+        let uri = request.uri();
+        uri.path_and_query()
+            .map_or(uri.path(), |path| path.as_str())
+            .to_owned()
     };
     let path = match path.split('?').next() {
         Some("/login/callback") => "/".to_owned(),
@@ -114,6 +123,7 @@ pub(crate) fn router() -> Router<Arc<App>> {
     Router::new()
         .route("/", get(home))
         .route("/login", get(login))
+        .route("/new", get(writing::new))
         .route("/static/{file}", get(asset))
         .route("/sw.js", get(service_worker))
         .merge(version::router())
@@ -184,6 +194,11 @@ async fn asset(Path(file): Path<String>) -> Response {
         ),
         "notifications.js" => (
             include_str!("static/notifications.js"),
+            "text/javascript",
+            "no-cache",
+        ),
+        "writing.js" => (
+            include_str!("static/writing.js"),
             "text/javascript",
             "no-cache",
         ),
